@@ -1,0 +1,135 @@
+# ==============================================================================
+# FastFakePlayer (FFP) 主配置文件
+# ==============================================================================
+
+# 统一前缀设置（聊天消息前缀、假人名称前后缀、头顶 NameTag / 计分板 Team 前后缀）
+prefixes:
+  # 插件聊天提示统一前缀（支持 Adventure MiniMessage 格式；留空则回退 messages.yml 的 prefix）
+  chat: '<gradient:#00d2ff:#3a7bd5><bold>[FFP]</bold></gradient> '
+  # 假人游戏内实际名称前缀与后缀（应用前后缀后的总长度不得超过 16 字符）
+  bot-name-prefix: 'bot_'
+  bot-name-suffix: ''
+  # 假人头顶 NameTag 计分板 Team 前缀与后缀（支持 MiniMessage；留空表示不显示）
+  nametag-prefix: '<gray>[假人] </gray>'
+  nametag-suffix: ''
+
+storage:
+  # 可选存储后端: sqlite | yaml | json
+  # 更改存储后端后建议重启服务器使新后端生效
+  type: sqlite
+  sqlite:
+    file: data/bots.db
+  yaml:
+    directory: data/bots-yaml
+  json:
+    directory: data/bots-json
+  # 定期自动保存间隔（秒），0 表示关闭定期保存（关服时仍会保存常驻假人）
+  auto-save-interval-seconds: 300
+
+limits:
+  # 全服同时在线假人上限
+  max-global: 20
+  # 单个玩家同时在线假人上限
+  max-per-player: 3
+  # 假人默认最大存活时间（分钟），0 表示不限时
+  max-lifespan-minutes: 0
+  # 假人基础名称校验正则（应用前后缀后的总长度不可超过 16 字符）
+  name-regex: '^[a-zA-Z0-9_]{1,14}$'
+  # 是否禁止使用当前在线真实玩家的同名
+  prevent-duplicate-real-player-name: true
+
+appearance:
+  # Tab 列表独立样式（支持 MiniMessage 格式；若安装了 PlaceholderAPI 也会自动解析变量）
+  # 可用内置占位符: <name> <owner> <prefix> <suffix>
+  tab-format: '<gray>[假人]</gray> <aqua><name></aqua>'
+  # 是否启用正版皮肤异步拉取
+  enable-skin-fetch: true
+  # 未指定皮肤名时的默认皮肤玩家名（留空则使用默认史蒂夫/艾莉克斯）
+  default-skin: ''
+  # 皮肤拉取网络超时（毫秒）与缓存有效期（分钟）
+  skin-fetch-timeout-ms: 4000
+  skin-cache-ttl-minutes: 720
+
+behavior:
+  # 默认单假人行为选项
+  defaults:
+    resident: false
+    keep-online: true
+    auto-replenish: true
+    container-restock: true
+    auto-eat: true
+    fish-auto-store: true
+    pickup-items: true
+    invulnerable: false
+    collidable: true
+    skip-sleep: true
+  # 重启服务器时自动恢复标记为 resident=true 的常驻假人
+  restore-resident-on-startup: true
+  # 启动后延迟多少 Tick 开始恢复常驻假人（等待世界与其他插件就绪）
+  restore-delay-ticks: 40
+  # 是否禁止幻翼将假人视为目标
+  prevent-phantom-target: true
+  # 是否允许玩家右键假人直接打开假人背包 GUI
+  right-click-open-inventory: true
+  # 是否要求潜行+右键才打开假人背包（避免普通右键误触）
+  right-click-require-sneak: false
+  # 假人死亡后的处理方式: REMOVE（移除假人） | RESPAWN（自动重生）
+  death-policy: REMOVE
+  # 交互与挖掘射线检测距离（格）
+  interaction-reach: 4.5
+
+# 容器自动补货配置（在箱子菜单选好补货物品后自动生效）
+restock:
+  # 全局启用容器自动补货系统
+  enabled: true
+  # 双模式切换:
+  #   true  = 真人寻路取货（暂停当前动作 -> A*寻路走到附近容器取货 -> 自动走回原工作位并恢复动作）
+  #   false = 轻量就近直取（不移动假人位置，直接从搜索半径内的附近容器抽取补货，极省性能）
+  walk-to-container: true
+  # 搜索附近容器（箱子/大箱子/木桶/潜影盒/漏斗/发射器等）的水平/垂直半径（格）
+  search-radius: 12
+  # 后台巡检间隔（Tick，20 Tick = 1 秒）
+  check-interval-ticks: 40
+  # 当某模板物品库存低于目标数量的该比例时触发补货（例如 0.25 表示低于 25% 或归零时补货）
+  trigger-ratio: 0.25
+  # 在箱子菜单点选新补货模板时的默认目标数量（受物品最大堆叠数约束）
+  default-target-amount: 64
+
+# 3D A* 寻路与多点巡逻配置
+navigation:
+  # 单次 A* 路径计算最大展开节点数（控制单帧开销防止卡服）
+  max-astar-nodes: 900
+  # 单次寻路允许的最大直线距离（格）
+  max-search-distance: 48
+  # 连续多少 Tick 未明显前进则判定为卡住并尝试重算路径
+  stuck-timeout-ticks: 40
+  # 多点巡逻到达单个路径点后的停留等待时间（Tick）
+  patrol-wait-ticks: 30
+  # 是否允许安全对角线移动（自动检测转角障碍防卡墙）
+  allow-diagonal: true
+
+# 自动进食托管配置
+auto-eat:
+  # 饱食度低于或等于此值时自动进食（满值为 20）
+  food-level-threshold: 16
+  # 血量未满且饱食度低于 20 时是否自动进食以触发回血
+  eat-to-heal: true
+  # 后台状态检查间隔（Tick）
+  check-interval-ticks: 10
+
+# 进阶自动钓鱼配置
+auto-fish:
+  # 收竿后等待多少 Tick 再自动抛竿
+  recast-delay-ticks: 20
+  # 浮漂超时无响应多少 Tick 后强制收竿重试（默认 1200 Tick = 60 秒）
+  bite-timeout-ticks: 1200
+  # 背包空位少于等于此值且开启 fish-auto-store 时，自动把鱼获存进附近容器
+  auto-store-free-slots: 1
+  # 自动存箱搜索容器半径（格）
+  store-search-radius: 12
+
+compat:
+  # 是否自动检测并放行主流登录插件（AuthMe / CatSeedLogin / LibreLogin / LoginSecurity）
+  login-plugin-auto-bypass: true
+  # 调试日志开关（排查 NMS / 登录兼容 / 皮肤 / 寻路问题时可设为 true）
+  debug: false

@@ -1,0 +1,84 @@
+name: FastFakePlayer
+version: '${version}'
+main: dev.jiaren.fastfakeplayer.core.FastFakePlayerPlugin
+api-version: '1.21'
+author: JiarenDev
+description: High-performance Carpet-style real ServerPlayer fake player plugin for Paper 1.21.x
+depend:
+  - CommandAPI
+softdepend:
+  - PlaceholderAPI
+  - AuthMe
+  - CatSeedLogin
+  - LibreLogin
+  - LoginSecurity
+  - LuckPerms
+permissions:
+  fastfakeplayer.use:
+    description: Basic FastFakePlayer inspection commands (list, info)
+    default: true
+  fastfakeplayer.menu:
+    description: Open FastFakePlayer chest GUI menus
+    default: true
+  fastfakeplayer.spawn:
+    description: Spawn and load fake players
+    default: true
+  fastfakeplayer.remove:
+    description: Remove own fake players
+    default: true
+  fastfakeplayer.action:
+    description: Control fake player actions, movement, rotation, eat, fish, and mounting
+    default: true
+  fastfakeplayer.nav:
+    description: Control fake player pathfinding and patrol waypoints
+    default: true
+  fastfakeplayer.restock:
+    description: Configure and trigger nearby container auto-restock
+    default: true
+  fastfakeplayer.invsee:
+    description: Open and edit fake player inventory and change hotbar slot
+    default: true
+  fastfakeplayer.skin:
+    description: Change fake player skin
+    default: true
+  fastfakeplayer.tp:
+    description: Teleport to fake player or summon fake player
+    default: true
+  fastfakeplayer.config:
+    description: Modify own fake player settings
+    default: true
+  fastfakeplayer.save:
+    description: Manually save fake player snapshots
+    default: true
+  fastfakeplayer.resident:
+    description: Mark fake players as resident (auto-restore on server restart)
+    default: op
+  fastfakeplayer.invulnerable:
+    description: Toggle invulnerable flag on fake players
+    default: op
+  fastfakeplayer.manage.others:
+    description: Manage fake players owned by other players
+    default: op
+  fastfakeplayer.bypass.limit:
+    description: Bypass per-player/global bot count and lifespan limits
+    default: op
+  fastfakeplayer.admin:
+    description: Full administrative control for FastFakePlayer
+    default: op
+    children:
+      fastfakeplayer.use: true
+      fastfakeplayer.menu: true
+      fastfakeplayer.spawn: true
+      fastfakeplayer.remove: true
+      fastfakeplayer.action: true
+      fastfakeplayer.nav: true
+      fastfakeplayer.restock: true
+      fastfakeplayer.invsee: true
+      fastfakeplayer.skin: true
+      fastfakeplayer.tp: true
+      fastfakeplayer.config: true
+      fastfakeplayer.save: true
+      fastfakeplayer.resident: true
+      fastfakeplayer.invulnerable: true
+      fastfakeplayer.manage.others: true
+      fastfakeplayer.bypass.limit: true

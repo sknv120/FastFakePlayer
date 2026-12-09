@@ -1,0 +1,347 @@
+package dev.jiaren.fastfakeplayer.core.bot;
+
+import dev.jiaren.fastfakeplayer.api.BotActionMode;
+import dev.jiaren.fastfakeplayer.api.BotActionState;
+import dev.jiaren.fastfakeplayer.api.BotActionType;
+import dev.jiaren.fastfakeplayer.api.BotMoveDirection;
+import dev.jiaren.fastfakeplayer.api.BotProfileData;
+import dev.jiaren.fastfakeplayer.api.BotSettings;
+import dev.jiaren.fastfakeplayer.api.BotSkin;
+import dev.jiaren.fastfakeplayer.api.FakePlayerHandle;
+import dev.jiaren.fastfakeplayer.api.NmsBotBridge;
+import dev.jiaren.fastfakeplayer.core.storage.InventorySerializer;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+public final class FakePlayerInstance implements FakePlayerHandle {
+    private final String key;
+    private final NmsBotBridge bridge;
+    private final UUID ownerUuid;
+    private final String ownerName;
+    private final BotSettings settings;
+    private final EnumMap<BotActionType, BotActionState> activeActions = new EnumMap<>(BotActionType.class);
+    private final Map<Material, Integer> restockTargets = new LinkedHashMap<>();
+    private final List<Location> patrolWaypoints = new ArrayList<>();
+    private final long createdAtMillis;
+    private final int lifespanMinutes;
+
+    private BotSkin skin;
+    private BotMoveDirection moveDirection = BotMoveDirection.NONE;
+    private boolean patrolling;
+    private boolean actionsPaused;
+    private String currentTaskLabel = "";
+
+    public FakePlayerInstance(
+        NmsBotBridge bridge,
+        UUID ownerUuid,
+        String ownerName,
+        BotSettings settings,
+        BotSkin skin,
+        long createdAtMillis,
+        int lifespanMinutes
+    ) {
+        this.bridge = bridge;
+        this.key = bridge.getName().toLowerCase(Locale.ROOT);
+        this.ownerUuid = ownerUuid;
+        this.ownerName = ownerName == null ? "Console" : ownerName;
+        this.settings = settings == null ? new BotSettings() : settings.copy();
+        this.skin = skin == null ? BotSkin.EMPTY : skin;
+        this.createdAtMillis = createdAtMillis;
+        this.lifespanMinutes = Math.max(0, lifespanMinutes);
+    }
+
+    public String getKey() {
+        return key;
+    }
+
+    public NmsBotBridge getBridge() {
+        return bridge;
+    }
+
+    @Override
+    public UUID getUniqueId() {
+        return bridge.getUniqueId();
+    }
+
+    @Override
+    public String getName() {
+        return bridge.getName();
+    }
+
+    @Override
+    public UUID getOwnerUuid() {
+        return ownerUuid;
+    }
+
+    @Override
+    public String getOwnerName() {
+        return ownerName;
+    }
+
+    @Override
+    public Player getBukkitPlayer() {
+        return bridge.getBukkitPlayer();
+    }
+
+    @Override
+    public BotSettings getSettings() {
+        return settings;
+    }
+
+    @Override
+    public BotSkin getSkin() {
+        return skin;
+    }
+
+    public void setSkin(BotSkin skin) {
+        this.skin = skin == null ? BotSkin.EMPTY : skin;
+        bridge.applySkin(this.skin);
+    }
+
+    @Override
+    public BotMoveDirection getMoveDirection() {
+        return moveDirection;
+    }
+
+    public void setMoveDirection(BotMoveDirection direction) {
+        this.moveDirection = direction == null ? BotMoveDirection.NONE : direction;
+        bridge.setMoveInput(this.moveDirection.getForward(), this.moveDirection.getStrafe());
+    }
+
+    @Override
+    public Map<BotActionType, BotActionState> getActiveActions() {
+        return Collections.unmodifiableMap(activeActions);
+    }
+
+    public Map<BotActionType, BotActionState> getMutableActions() {
+        return activeActions;
+    }
+
+    public Map<Material, Integer> getRestockTargets() {
+        return restockTargets;
+    }
+
+    public void setRestockTarget(Material material, int amount) {
+        if (material == null || material.isAir()) {
+            return;
+        }
+        int clamped = Math.max(1, Math.min(2304, amount));
+        restockTargets.put(material, clamped);
+    }
+
+    public boolean removeRestockTarget(Material material) {
+        return material != null && restockTargets.remove(material) != null;
+    }
+
+    public List<Location> getPatrolWaypoints() {
+        return patrolWaypoints;
+    }
+
+    public void addPatrolWaypoint(Location location) {
+        if (location != null && location.getWorld() != null) {
+            patrolWaypoints.add(location.clone());
+        }
+    }
+
+    public void clearPatrolWaypoints() {
+        patrolWaypoints.clear();
+        this.patrolling = false;
+    }
+
+    public boolean isPatrolling() {
+        return patrolling;
+    }
+
+    public void setPatrolling(boolean patrolling) {
+        this.patrolling = patrolling;
+    }
+
+    public boolean isActionsPaused() {
+        return actionsPaused;
+    }
+
+    public void setActionsPaused(boolean actionsPaused) {
+        this.actionsPaused = actionsPaused;
+        if (actionsPaused) {
+            bridge.stopMining();
+        }
+    }
+
+    public void setCurrentTaskLabel(String label) {
+        this.currentTaskLabel = label == null ? "" : label;
+    }
+
+    @Override
+    public String getCurrentTaskSummary() {
+        if (currentTaskLabel != null && !currentTaskLabel.isBlank()) {
+            return currentTaskLabel;
+        }
+        if (patrolling) {
+            return "巡逻中";
+        }
+        if (activeActions.containsKey(BotActionType.FISH)) {
+            return "钓鱼中";
+        }
+        if (activeActions.containsKey(BotActionType.EAT)) {
+            return "进食中";
+        }
+        if (!activeActions.isEmpty()) {
+            return "执行动作(" + activeActions.size() + ")";
+        }
+        if (moveDirection != BotMoveDirection.NONE) {
+            return "移动(" + moveDirection.getId() + ")";
+        }
+        return "空闲";
+    }
+
+    @Override
+    public long getCreatedAtMillis() {
+        return createdAtMillis;
+    }
+
+    @Override
+    public int getLifespanMinutes() {
+        return lifespanMinutes;
+    }
+
+    public boolean isExpired(long nowMillis) {
+        if (lifespanMinutes <= 0) {
+            return false;
+        }
+        long expiresAt = createdAtMillis + (lifespanMinutes * 60_000L);
+        return nowMillis >= expiresAt;
+    }
+
+    public long getRemainingSeconds(long nowMillis) {
+        if (lifespanMinutes <= 0) {
+            return -1L;
+        }
+        long remainMs = (createdAtMillis + lifespanMinutes * 60_000L) - nowMillis;
+        return Math.max(0L, remainMs / 1000L);
+    }
+
+    @Override
+    public boolean isOnline() {
+        return bridge.isConnected();
+    }
+
+    public void applySettingsToEntity() {
+        Player player = getBukkitPlayer();
+        if (player == null) {
+            return;
+        }
+        player.setInvulnerable(settings.isInvulnerable());
+        player.setCollidable(settings.isCollidable());
+        player.setSleepingIgnored(settings.isSkipSleep());
+        player.setCanPickupItems(settings.isPickupItems());
+    }
+
+    public void applySavedProfileExtras(BotProfileData data) {
+        Player player = getBukkitPlayer();
+        if (player != null) {
+            PlayerInventory inv = player.getInventory();
+            ItemStack[] storage = InventorySerializer.deserializeArray(data.getInventoryBase64(), 36);
+            inv.setStorageContents(storage);
+
+            ItemStack[] armor = InventorySerializer.deserializeArray(data.getArmorBase64(), 4);
+            inv.setArmorContents(armor);
+
+            ItemStack offhand = InventorySerializer.deserializeSingle(data.getOffhandBase64());
+            inv.setItemInOffHand(offhand);
+
+            bridge.setHeldSlot(data.getHeldSlot());
+        }
+
+        restockTargets.clear();
+        for (Map.Entry<String, Integer> entry : data.getRestockTargets().entrySet()) {
+            Material mat = Material.matchMaterial(entry.getKey());
+            if (mat != null && !mat.isAir()) {
+                restockTargets.put(mat, Math.max(1, entry.getValue()));
+            }
+        }
+
+        patrolWaypoints.clear();
+        for (BotProfileData.SavedWaypoint wp : data.getPatrolWaypoints()) {
+            World world = Bukkit.getWorld(wp.worldName());
+            if (world != null) {
+                patrolWaypoints.add(new Location(world, wp.x(), wp.y(), wp.z()));
+            }
+        }
+        this.patrolling = data.isPatrolling() && !patrolWaypoints.isEmpty();
+    }
+
+    public BotProfileData toProfileData() {
+        Player player = getBukkitPlayer();
+        Location loc = player.getLocation();
+        PlayerInventory inv = player.getInventory();
+
+        BotProfileData data = new BotProfileData();
+        data.setKey(key);
+        data.setUuid(getUniqueId());
+        data.setName(getName());
+        data.setOwnerUuid(ownerUuid);
+        data.setOwnerName(ownerName);
+        data.setWorldName(loc.getWorld() != null ? loc.getWorld().getName() : "world");
+        data.setX(loc.getX());
+        data.setY(loc.getY());
+        data.setZ(loc.getZ());
+        data.setYaw(loc.getYaw());
+        data.setPitch(loc.getPitch());
+        data.setHeldSlot(inv.getHeldItemSlot());
+        data.setSkin(skin);
+        data.setSettings(settings.copy());
+        data.setInventoryBase64(InventorySerializer.serializeArray(inv.getStorageContents()));
+        data.setArmorBase64(InventorySerializer.serializeArray(inv.getArmorContents()));
+        data.setOffhandBase64(InventorySerializer.serializeSingle(inv.getItemInOffHand()));
+        data.setLifespanMinutes(lifespanMinutes);
+        data.setCreatedAtMillis(createdAtMillis);
+        data.setSavedAtMillis(System.currentTimeMillis());
+
+        List<BotProfileData.SavedActionEntry> savedActions = new ArrayList<>();
+        for (BotActionState state : activeActions.values()) {
+            if (state.getMode() != BotActionMode.ONCE) {
+                savedActions.add(new BotProfileData.SavedActionEntry(
+                    state.getType().getId(),
+                    state.getMode().getId(),
+                    state.getIntervalTicks()
+                ));
+            }
+        }
+        data.setActiveActions(savedActions);
+
+        Map<String, Integer> savedRestock = new LinkedHashMap<>();
+        for (Map.Entry<Material, Integer> entry : restockTargets.entrySet()) {
+            savedRestock.put(entry.getKey().name(), entry.getValue());
+        }
+        data.setRestockTargets(savedRestock);
+
+        List<BotProfileData.SavedWaypoint> savedWaypoints = new ArrayList<>();
+        for (Location wp : patrolWaypoints) {
+            if (wp.getWorld() != null) {
+                savedWaypoints.add(new BotProfileData.SavedWaypoint(
+                    wp.getWorld().getName(),
+                    wp.getX(),
+                    wp.getY(),
+                    wp.getZ()
+                ));
+            }
+        }
+        data.setPatrolWaypoints(savedWaypoints);
+        data.setPatrolling(patrolling);
+        return data;
+    }
+}
