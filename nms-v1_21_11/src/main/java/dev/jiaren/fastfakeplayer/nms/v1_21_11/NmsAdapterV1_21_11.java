@@ -7,6 +7,7 @@ import com.mojang.authlib.GameProfile;
 import dev.jiaren.fastfakeplayer.api.BotSkin;
 import dev.jiaren.fastfakeplayer.api.NmsBotAdapter;
 import dev.jiaren.fastfakeplayer.api.NmsBotBridge;
+import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -56,7 +57,7 @@ public final class NmsAdapterV1_21_11 implements NmsBotAdapter {
 
         FakePacketListenerV1_21_11 packetListener = new FakePacketListenerV1_21_11(server, fakeConnection, serverPlayer, cookie);
         serverPlayer.connection = packetListener;
-        packetListener.markClientLoaded();
+        packetListener.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
 
         serverPlayer.teleportTo(
             level,

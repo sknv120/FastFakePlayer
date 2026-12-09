@@ -99,7 +99,9 @@ public final class FastFakePlayerCommands {
             .withSubcommand(buildSaveCommand())
             .withSubcommand(buildLoadCommand())
             .withSubcommand(buildReloadCommand())
-            .executes((sender, args) -> sendHelpSummary(sender))
+            .executes((sender, args) -> {
+                sendHelpSummary(sender);
+            })
             .register();
     }
 
