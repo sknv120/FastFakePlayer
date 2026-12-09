@@ -3,6 +3,8 @@ package dev.jiaren.fastfakeplayer.nms.v1_21_8;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.network.Connection;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import org.jetbrains.annotations.Nullable;
@@ -56,6 +58,16 @@ public final class FakeConnectionV1_21_8 extends Connection {
 
     @Override
     public void setReadOnly() {
+    }
+
+    @Override
+    public void disconnect(Component reason) {
+        closeSilently();
+    }
+
+    @Override
+    public void disconnect(DisconnectionDetails details) {
+        closeSilently();
     }
 
     @Override

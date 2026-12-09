@@ -20,30 +20,38 @@ import org.bukkit.inventory.PlayerInventory;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class FakePlayerInstance implements FakePlayerHandle {
+    public enum PauseReason {
+        EATING,
+        RESTOCKING,
+        STORING
+    }
+
     private final String key;
     private final NmsBotBridge bridge;
     private final UUID ownerUuid;
     private final String ownerName;
     private final BotSettings settings;
-    private final EnumMap<BotActionType, BotActionState> activeActions = new EnumMap<>(BotActionType.class);
-    private final Map<Material, Integer> restockTargets = new LinkedHashMap<>();
-    private final List<Location> patrolWaypoints = new ArrayList<>();
+    private final Map<BotActionType, BotActionState> activeActions = new ConcurrentHashMap<>();
+    private final Map<Material, Integer> restockTargets = new ConcurrentHashMap<>();
+    private final List<Location> patrolWaypoints = new CopyOnWriteArrayList<>();
+    private final Set<PauseReason> pauseReasons = ConcurrentHashMap.newKeySet();
     private final long createdAtMillis;
     private final int lifespanMinutes;
 
-    private BotSkin skin;
-    private BotMoveDirection moveDirection = BotMoveDirection.NONE;
-    private boolean patrolling;
-    private boolean actionsPaused;
-    private String currentTaskLabel = "";
+    private volatile BotSkin skin;
+    private volatile BotMoveDirection moveDirection = BotMoveDirection.NONE;
+    private volatile boolean patrolling;
+    private volatile String currentTaskLabel = "";
 
     public FakePlayerInstance(
         NmsBotBridge bridge,
@@ -171,14 +179,27 @@ public final class FakePlayerInstance implements FakePlayerHandle {
     }
 
     public boolean isActionsPaused() {
-        return actionsPaused;
+        return !pauseReasons.isEmpty();
     }
 
-    public void setActionsPaused(boolean actionsPaused) {
-        this.actionsPaused = actionsPaused;
-        if (actionsPaused) {
+    public boolean hasPauseReason(PauseReason reason) {
+        return reason != null && pauseReasons.contains(reason);
+    }
+
+    public void addPauseReason(PauseReason reason) {
+        if (reason != null && pauseReasons.add(reason)) {
             bridge.stopMining();
         }
+    }
+
+    public void removePauseReason(PauseReason reason) {
+        if (reason != null) {
+            pauseReasons.remove(reason);
+        }
+    }
+
+    public void clearPauseReasons() {
+        pauseReasons.clear();
     }
 
     public void setCurrentTaskLabel(String label) {
@@ -187,8 +208,9 @@ public final class FakePlayerInstance implements FakePlayerHandle {
 
     @Override
     public String getCurrentTaskSummary() {
-        if (currentTaskLabel != null && !currentTaskLabel.isBlank()) {
-            return currentTaskLabel;
+        String label = this.currentTaskLabel;
+        if (label != null && !label.isBlank()) {
+            return label;
         }
         if (patrolling) {
             return "巡逻中";
@@ -202,8 +224,9 @@ public final class FakePlayerInstance implements FakePlayerHandle {
         if (!activeActions.isEmpty()) {
             return "执行动作(" + activeActions.size() + ")";
         }
-        if (moveDirection != BotMoveDirection.NONE) {
-            return "移动(" + moveDirection.getId() + ")";
+        BotMoveDirection dir = this.moveDirection;
+        if (dir != BotMoveDirection.NONE) {
+            return "移动(" + dir.getId() + ")";
         }
         return "空闲";
     }
@@ -254,14 +277,18 @@ public final class FakePlayerInstance implements FakePlayerHandle {
         Player player = getBukkitPlayer();
         if (player != null) {
             PlayerInventory inv = player.getInventory();
-            ItemStack[] storage = InventorySerializer.deserializeArray(data.getInventoryBase64(), 36);
-            inv.setStorageContents(storage);
-
-            ItemStack[] armor = InventorySerializer.deserializeArray(data.getArmorBase64(), 4);
-            inv.setArmorContents(armor);
-
-            ItemStack offhand = InventorySerializer.deserializeSingle(data.getOffhandBase64());
-            inv.setItemInOffHand(offhand);
+            if (!data.getInventoryBase64().isEmpty()) {
+                ItemStack[] storage = InventorySerializer.deserializeArray(data.getInventoryBase64(), 36);
+                inv.setStorageContents(storage);
+            }
+            if (!data.getArmorBase64().isEmpty()) {
+                ItemStack[] armor = InventorySerializer.deserializeArray(data.getArmorBase64(), 4);
+                inv.setArmorContents(armor);
+            }
+            if (!data.getOffhandBase64().isEmpty()) {
+                ItemStack offhand = InventorySerializer.deserializeSingle(data.getOffhandBase64());
+                inv.setItemInOffHand(offhand);
+            }
 
             bridge.setHeldSlot(data.getHeldSlot());
         }
@@ -285,6 +312,10 @@ public final class FakePlayerInstance implements FakePlayerHandle {
     }
 
     public BotProfileData toProfileData() {
+        return toProfileData(true);
+    }
+
+    public BotProfileData toProfileData(boolean includeInventory) {
         Player player = getBukkitPlayer();
         Location loc = player.getLocation();
         PlayerInventory inv = player.getInventory();
@@ -304,9 +335,15 @@ public final class FakePlayerInstance implements FakePlayerHandle {
         data.setHeldSlot(inv.getHeldItemSlot());
         data.setSkin(skin);
         data.setSettings(settings.copy());
-        data.setInventoryBase64(InventorySerializer.serializeArray(inv.getStorageContents()));
-        data.setArmorBase64(InventorySerializer.serializeArray(inv.getArmorContents()));
-        data.setOffhandBase64(InventorySerializer.serializeSingle(inv.getItemInOffHand()));
+        if (includeInventory) {
+            data.setInventoryBase64(InventorySerializer.serializeArray(inv.getStorageContents()));
+            data.setArmorBase64(InventorySerializer.serializeArray(inv.getArmorContents()));
+            data.setOffhandBase64(InventorySerializer.serializeSingle(inv.getItemInOffHand()));
+        } else {
+            data.setInventoryBase64("");
+            data.setArmorBase64("");
+            data.setOffhandBase64("");
+        }
         data.setLifespanMinutes(lifespanMinutes);
         data.setCreatedAtMillis(createdAtMillis);
         data.setSavedAtMillis(System.currentTimeMillis());

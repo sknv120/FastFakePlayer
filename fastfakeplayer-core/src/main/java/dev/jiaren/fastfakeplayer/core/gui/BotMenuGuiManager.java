@@ -28,8 +28,8 @@ import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -78,7 +78,9 @@ public final class BotMenuGuiManager {
         int end = Math.min(bots.size(), start + OVERVIEW_PAGE_SIZE);
         for (int i = start; i < end; i++) {
             FakePlayerInstance bot = bots.get(i);
-            inv.setItem(i - start, buildBotOverviewHead(bot));
+            int slot = i - start;
+            holder.slotToBotUuid.put(slot, bot.getUniqueId());
+            inv.setItem(slot, buildBotOverviewHead(bot));
         }
 
         fillBottomBar(inv);
@@ -131,7 +133,11 @@ public final class BotMenuGuiManager {
         Player bp = bot.getBukkitPlayer();
         BotSettings s = bot.getSettings();
 
-        inv.setItem(0, createItem(Material.ARROW, Component.text("返回假人总览", NamedTextColor.YELLOW), List.of()));
+        inv.setItem(0, createItem(
+            Material.SUNFLOWER,
+            Component.text("刷新假人状态", NamedTextColor.GREEN),
+            List.of(Component.text("点击刷新生命、饱食与任务状态", NamedTextColor.GRAY))
+        ));
         inv.setItem(1, createItem(
             Material.ENDER_CHEST,
             Component.text("打开实时背包 (invsee)", NamedTextColor.AQUA),
@@ -247,8 +253,12 @@ public final class BotMenuGuiManager {
         Inventory inv = Bukkit.createInventory(holder, GUI_SIZE, title);
         holder.setInventory(inv);
 
+        List<Map.Entry<Material, Integer>> sortedTargets = bot.getRestockTargets().entrySet().stream()
+            .sorted(Comparator.comparing(e -> e.getKey().name()))
+            .toList();
+
         int slot = 0;
-        for (Map.Entry<Material, Integer> entry : bot.getRestockTargets().entrySet()) {
+        for (Map.Entry<Material, Integer> entry : sortedTargets) {
             if (slot >= RESTOCK_SLOTS) {
                 break;
             }
@@ -267,6 +277,7 @@ public final class BotMenuGuiManager {
                 ));
                 icon.setItemMeta(meta);
             }
+            holder.slotToRestockMaterial.put(slot, mat);
             inv.setItem(slot++, icon);
         }
 
@@ -351,21 +362,28 @@ public final class BotMenuGuiManager {
         if (rawSlot < 0 || rawSlot >= GUI_SIZE) {
             return;
         }
-        List<FakePlayerInstance> bots = botManager.getAllBots().stream()
-            .filter(b -> !holder.onlyMine || viewer.getUniqueId().equals(b.getOwnerUuid()))
-            .filter(b -> botManager.canManage(viewer, b))
-            .sorted(Comparator.comparing(FakePlayerInstance::getName))
-            .toList();
-
         if (rawSlot < OVERVIEW_PAGE_SIZE) {
-            int idx = holder.page * OVERVIEW_PAGE_SIZE + rawSlot;
-            if (idx >= 0 && idx < bots.size()) {
-                FakePlayerInstance selected = bots.get(idx);
-                if (click.isRightClick()) {
-                    invseeManager.openInventory(viewer, selected);
-                } else {
-                    openBotControl(viewer, selected);
+            UUID targetUuid = holder.slotToBotUuid.get(rawSlot);
+            if (targetUuid == null) {
+                return;
+            }
+            FakePlayerInstance selected = botManager.getBotByUuid(targetUuid);
+            if (selected == null || !selected.isOnline()) {
+                openOverview(viewer, holder.page, holder.onlyMine);
+                return;
+            }
+            if (!botManager.canManage(viewer, selected)) {
+                messages.send(viewer, "error.not-owner", Map.of("name", selected.getName(), "owner", selected.getOwnerName()));
+                openOverview(viewer, holder.page, holder.onlyMine);
+                return;
+            }
+            if (click.isRightClick()) {
+                if (!requirePerm(viewer, "fastfakeplayer.invsee")) {
+                    return;
                 }
+                invseeManager.openInventory(viewer, selected);
+            } else {
+                openBotControl(viewer, selected);
             }
             return;
         }
@@ -377,14 +395,17 @@ public final class BotMenuGuiManager {
         } else if (rawSlot == 49) {
             openOverview(viewer, holder.page, holder.onlyMine);
         } else if (rawSlot == 52) {
-            int saved = 0;
-            for (FakePlayerInstance bot : bots) {
-                botManager.saveBotAsync(bot);
-                saved++;
+            if (!requirePerm(viewer, "fastfakeplayer.save")) {
+                return;
             }
+            int saved = botManager.saveAllOnlineBotsForSender(viewer);
             messages.send(viewer, "info.saved-all", Map.of("count", String.valueOf(saved)));
         } else if (rawSlot == 53) {
-            int maxPage = Math.max(0, (bots.size() - 1) / OVERVIEW_PAGE_SIZE);
+            long totalCount = botManager.getAllBots().stream()
+                .filter(b -> !holder.onlyMine || viewer.getUniqueId().equals(b.getOwnerUuid()))
+                .filter(b -> botManager.canManage(viewer, b))
+                .count();
+            int maxPage = Math.max(0, ((int) totalCount - 1) / OVERVIEW_PAGE_SIZE);
             if (holder.page < maxPage) {
                 openOverview(viewer, holder.page + 1, holder.onlyMine);
             } else {
@@ -409,41 +430,86 @@ public final class BotMenuGuiManager {
         }
 
         switch (rawSlot) {
-            case 0, 49 -> openOverview(viewer, 0, false);
-            case 1 -> invseeManager.openInventory(viewer, bot);
-            case 2 -> openRestockConfig(viewer, bot);
+            case 0 -> openBotControl(viewer, bot);
+            case 49 -> openOverview(viewer, 0, false);
+            case 1 -> {
+                if (requirePerm(viewer, "fastfakeplayer.invsee")) {
+                    invseeManager.openInventory(viewer, bot);
+                }
+            }
+            case 2 -> {
+                if (requirePerm(viewer, "fastfakeplayer.restock")) {
+                    openRestockConfig(viewer, bot);
+                }
+            }
             case 6 -> {
-                viewer.teleport(bot.getBukkitPlayer().getLocation());
-                messages.send(viewer, "info.teleported-to-bot", Map.of("name", bot.getName()));
+                if (requirePerm(viewer, "fastfakeplayer.tp")) {
+                    viewer.teleport(bot.getBukkitPlayer().getLocation());
+                    messages.send(viewer, "info.teleported-to-bot", Map.of("name", bot.getName()));
+                }
             }
             case 7 -> {
-                bot.getBridge().teleportTo(viewer.getLocation());
-                messages.send(viewer, "info.bot-teleported-here", Map.of("name", bot.getName()));
-                openBotControl(viewer, bot);
+                if (requirePerm(viewer, "fastfakeplayer.tp")) {
+                    bot.getBridge().teleportTo(viewer.getLocation());
+                    messages.send(viewer, "info.bot-teleported-here", Map.of("name", bot.getName()));
+                    openBotControl(viewer, bot);
+                }
             }
             case 8 -> {
-                botManager.saveBotAsync(bot);
-                messages.send(viewer, "info.saved-one", Map.of("name", bot.getName()));
+                if (requirePerm(viewer, "fastfakeplayer.save")) {
+                    botManager.saveBotForSender(viewer, bot);
+                }
             }
-            case 10 -> toggleContinuousAction(viewer, bot, BotActionType.ATTACK);
-            case 11 -> toggleContinuousAction(viewer, bot, BotActionType.USE);
-            case 12 -> toggleContinuousAction(viewer, bot, BotActionType.MINE);
-            case 13 -> toggleContinuousAction(viewer, bot, BotActionType.FISH);
+            case 10 -> {
+                if (requirePerm(viewer, "fastfakeplayer.action")) {
+                    toggleContinuousAction(viewer, bot, BotActionType.ATTACK);
+                }
+            }
+            case 11 -> {
+                if (requirePerm(viewer, "fastfakeplayer.action")) {
+                    toggleContinuousAction(viewer, bot, BotActionType.USE);
+                }
+            }
+            case 12 -> {
+                if (requirePerm(viewer, "fastfakeplayer.action")) {
+                    toggleContinuousAction(viewer, bot, BotActionType.MINE);
+                }
+            }
+            case 13 -> {
+                if (requirePerm(viewer, "fastfakeplayer.action")) {
+                    toggleContinuousAction(viewer, bot, BotActionType.FISH);
+                }
+            }
             case 14 -> {
-                botManager.setAction(bot, BotActionType.EAT, BotActionMode.ONCE, 1);
-                messages.send(viewer, "info.action-set", Map.of("name", bot.getName(), "action", "eat", "mode", "once"));
-                openBotControl(viewer, bot);
+                if (requirePerm(viewer, "fastfakeplayer.action")) {
+                    botManager.setAction(bot, BotActionType.EAT, BotActionMode.ONCE, 1);
+                    messages.send(viewer, "info.action-set", Map.of("name", bot.getName(), "action", "eat", "mode", "once"));
+                    openBotControl(viewer, bot);
+                }
             }
-            case 15 -> toggleContinuousAction(viewer, bot, BotActionType.SNEAK);
-            case 16 -> toggleContinuousAction(viewer, bot, BotActionType.JUMP);
+            case 15 -> {
+                if (requirePerm(viewer, "fastfakeplayer.action")) {
+                    toggleContinuousAction(viewer, bot, BotActionType.SNEAK);
+                }
+            }
+            case 16 -> {
+                if (requirePerm(viewer, "fastfakeplayer.action")) {
+                    toggleContinuousAction(viewer, bot, BotActionType.JUMP);
+                }
+            }
             case 17 -> {
-                botManager.stopAction(bot, null);
-                botManager.stopNavigation(bot, true);
-                botManager.setMoveDirection(bot, BotMoveDirection.NONE);
-                messages.send(viewer, "info.action-stopped", Map.of("name", bot.getName(), "action", "all"));
-                openBotControl(viewer, bot);
+                if (requirePerm(viewer, "fastfakeplayer.action")) {
+                    botManager.stopAction(bot, null);
+                    botManager.stopNavigation(bot, true);
+                    botManager.setMoveDirection(bot, BotMoveDirection.NONE);
+                    messages.send(viewer, "info.action-stopped", Map.of("name", bot.getName(), "action", "all"));
+                    openBotControl(viewer, bot);
+                }
             }
             case 19 -> {
+                if (!requirePerm(viewer, "fastfakeplayer.nav")) {
+                    return;
+                }
                 int steps = botManager.navigateTo(bot, viewer.getLocation());
                 if (steps < 0) {
                     messages.send(viewer, "error.path-not-found", Map.of("name", bot.getName()));
@@ -461,6 +527,9 @@ public final class BotMenuGuiManager {
                 openBotControl(viewer, bot);
             }
             case 20 -> {
+                if (!requirePerm(viewer, "fastfakeplayer.nav")) {
+                    return;
+                }
                 Location loc = viewer.getLocation();
                 bot.addPatrolWaypoint(loc);
                 messages.send(viewer, "info.patrol-added", Map.of(
@@ -474,6 +543,9 @@ public final class BotMenuGuiManager {
                 openBotControl(viewer, bot);
             }
             case 21 -> {
+                if (!requirePerm(viewer, "fastfakeplayer.nav")) {
+                    return;
+                }
                 if (bot.isPatrolling()) {
                     botManager.stopPatrol(bot);
                     messages.send(viewer, "info.patrol-stopped", Map.of("name", bot.getName()));
@@ -488,7 +560,7 @@ public final class BotMenuGuiManager {
                 openBotControl(viewer, bot);
             }
             case 22 -> {
-                if (click.isShiftClick()) {
+                if (click.isShiftClick() && requirePerm(viewer, "fastfakeplayer.nav")) {
                     botManager.stopPatrol(bot);
                     bot.clearPatrolWaypoints();
                     messages.send(viewer, "info.patrol-cleared", Map.of("name", bot.getName()));
@@ -496,13 +568,17 @@ public final class BotMenuGuiManager {
                 }
             }
             case 23 -> {
-                botManager.stopNavigation(bot, true);
-                messages.send(viewer, "info.nav-stopped", Map.of("name", bot.getName()));
-                openBotControl(viewer, bot);
+                if (requirePerm(viewer, "fastfakeplayer.nav")) {
+                    botManager.stopNavigation(bot, true);
+                    messages.send(viewer, "info.nav-stopped", Map.of("name", bot.getName()));
+                    openBotControl(viewer, bot);
+                }
             }
             case 25 -> {
-                triggerRestockWithFeedback(viewer, bot);
-                openBotControl(viewer, bot);
+                if (requirePerm(viewer, "fastfakeplayer.restock")) {
+                    triggerRestockWithFeedback(viewer, bot);
+                    openBotControl(viewer, bot);
+                }
             }
             case 28 -> toggleSetting(viewer, bot, "resident");
             case 29 -> toggleSetting(viewer, bot, "keep_online");
@@ -515,7 +591,14 @@ public final class BotMenuGuiManager {
             case 38 -> toggleSetting(viewer, bot, "collidable");
             case 39 -> toggleSetting(viewer, bot, "skip_sleep");
             case 43 -> {
+                if (!requirePerm(viewer, "fastfakeplayer.action")) {
+                    return;
+                }
                 Location botEye = bot.getBukkitPlayer().getEyeLocation();
+                if (botEye.getWorld() == null || !botEye.getWorld().equals(viewer.getWorld())) {
+                    messages.send(viewer, "error.different-world", Map.of("name", bot.getName()));
+                    return;
+                }
                 Vector vec = viewer.getEyeLocation().toVector().subtract(botEye.toVector());
                 Location calc = botEye.clone().setDirection(vec);
                 bot.getBridge().setRotation(calc.getYaw(), calc.getPitch());
@@ -526,7 +609,7 @@ public final class BotMenuGuiManager {
                 ));
             }
             case 53 -> {
-                if (click.isShiftClick()) {
+                if (click.isShiftClick() && requirePerm(viewer, "fastfakeplayer.remove")) {
                     botManager.removeBot(bot, "Removed via GUI by " + viewer.getName(), bot.getSettings().isResident());
                     messages.send(viewer, "info.removed", Map.of("name", bot.getName()));
                     openOverview(viewer, 0, false);
@@ -554,6 +637,10 @@ public final class BotMenuGuiManager {
             viewer.closeInventory();
             return;
         }
+        if (!requirePerm(viewer, "fastfakeplayer.restock")) {
+            viewer.closeInventory();
+            return;
+        }
 
         // 点击玩家自己下方背包中的任意物品 -> 复制为补货模板（不消耗真实物品）
         if (rawSlot >= GUI_SIZE) {
@@ -573,11 +660,10 @@ public final class BotMenuGuiManager {
             return;
         }
 
-        // 点击上方模板格：调整数量或移除
+        // 点击上方模板格：使用固定槽位映射调整数量或移除
         if (rawSlot >= 0 && rawSlot < RESTOCK_SLOTS) {
-            List<Material> materials = new ArrayList<>(bot.getRestockTargets().keySet());
-            if (rawSlot < materials.size()) {
-                Material mat = materials.get(rawSlot);
+            Material mat = holder.slotToRestockMaterial.get(rawSlot);
+            if (mat != null && bot.getRestockTargets().containsKey(mat)) {
                 if (click.isShiftClick()) {
                     bot.removeRestockTarget(mat);
                     messages.send(viewer, "info.restock-removed", Map.of(
@@ -608,6 +694,9 @@ public final class BotMenuGuiManager {
                 openRestockConfig(viewer, bot);
             }
             case 49 -> {
+                if (!requirePerm(viewer, "fastfakeplayer.config")) {
+                    return;
+                }
                 boolean next = !bot.getSettings().isContainerRestock();
                 bot.getSettings().setContainerRestock(next);
                 messages.send(viewer, "info.config-updated", Map.of(
@@ -639,6 +728,8 @@ public final class BotMenuGuiManager {
             messages.send(viewer, "error.restock-disabled");
         } else if (result == -3) {
             messages.send(viewer, "error.restock-empty", Map.of("name", bot.getName()));
+        } else if (result == -4) {
+            messages.send(viewer, "error.restock-busy", Map.of("name", bot.getName()));
         } else if (result == -1) {
             messages.send(viewer, "error.restock-no-container", Map.of("name", bot.getName()));
         } else if (config.isRestockWalkToContainer() && result > 0) {
@@ -660,12 +751,13 @@ public final class BotMenuGuiManager {
     }
 
     private void toggleSetting(Player viewer, FakePlayerInstance bot, String key) {
-        if ("resident".equals(key) && !viewer.hasPermission("fastfakeplayer.resident")) {
-            messages.send(viewer, "error.no-permission");
+        if (!requirePerm(viewer, "fastfakeplayer.config")) {
             return;
         }
-        if ("invulnerable".equals(key) && !viewer.hasPermission("fastfakeplayer.invulnerable")) {
-            messages.send(viewer, "error.no-permission");
+        if ("resident".equals(key) && !requirePerm(viewer, "fastfakeplayer.resident")) {
+            return;
+        }
+        if ("invulnerable".equals(key) && !requirePerm(viewer, "fastfakeplayer.invulnerable")) {
             return;
         }
         BotSettings s = bot.getSettings();
@@ -685,7 +777,7 @@ public final class BotMenuGuiManager {
         }
         bot.applySettingsToEntity();
         if ("resident".equals(key)) {
-            botManager.saveBotAsync(bot);
+            botManager.saveBotForSender(viewer, bot);
         }
         messages.send(viewer, "info.config-updated", Map.of(
             "name", bot.getName(),
@@ -695,12 +787,20 @@ public final class BotMenuGuiManager {
         openBotControl(viewer, bot);
     }
 
+    private boolean requirePerm(Player viewer, String permission) {
+        if (!viewer.hasPermission(permission) && !viewer.hasPermission("fastfakeplayer.admin")) {
+            messages.send(viewer, "error.no-permission");
+            return false;
+        }
+        return true;
+    }
+
     private ItemStack buildBotOverviewHead(FakePlayerInstance bot) {
         ItemStack head = new ItemStack(Material.PLAYER_HEAD);
         SkullMeta meta = (SkullMeta) head.getItemMeta();
         if (meta != null) {
             Player bp = bot.getBukkitPlayer();
-            meta.setOwningPlayer(bp);
+            meta.setPlayerProfile(bp.getPlayerProfile());
             meta.displayName(Component.text(bot.getName(), NamedTextColor.AQUA).decoration(TextDecoration.ITALIC, false));
             Location loc = bp.getLocation();
             meta.lore(List.of(
@@ -776,6 +876,8 @@ public final class BotMenuGuiManager {
         private final UUID botUuid;
         private final int page;
         private final boolean onlyMine;
+        private final Map<Integer, UUID> slotToBotUuid = new HashMap<>();
+        private final Map<Integer, Material> slotToRestockMaterial = new HashMap<>();
         private Inventory inventory;
 
         private MenuHolder(MenuType menuType, UUID botUuid, int page, boolean onlyMine) {

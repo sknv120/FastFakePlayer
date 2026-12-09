@@ -7,9 +7,12 @@ import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -36,9 +39,13 @@ public final class InventoryGuiManager {
     private static final int SLOT_STOP_ACTIONS = 52;
     private static final int SLOT_CLOSE = 53;
 
+    private static final int EDITABLE_COUNT = 41; // 0..35 (storage) + 36..40 (helmet..offhand)
+
     private final JavaPlugin plugin;
     private final MessageService messages;
     private final Map<UUID, BotInventoryHolder> openSessions = new ConcurrentHashMap<>();
+    private final Map<UUID, UUID> botEditors = new ConcurrentHashMap<>();
+    private final Map<UUID, PendingSync> pendingSyncs = new ConcurrentHashMap<>();
     private BotManager botManager;
 
     public InventoryGuiManager(JavaPlugin plugin, MessageService messages) {
@@ -51,13 +58,44 @@ public final class InventoryGuiManager {
     }
 
     public void openInventory(Player viewer, FakePlayerInstance bot) {
-        BotInventoryHolder holder = new BotInventoryHolder(bot.getUniqueId(), bot.getName());
+        if (viewer == null || bot == null || !bot.isOnline()) {
+            return;
+        }
+        Player bukkitBot = bot.getBukkitPlayer();
+        if (bukkitBot == null || bukkitBot.isDead()) {
+            return;
+        }
+
+        UUID botUuid = bot.getUniqueId();
+        UUID viewerId = viewer.getUniqueId();
+
+        UUID currentEditorId = botEditors.get(botUuid);
+        if (currentEditorId != null && !currentEditorId.equals(viewerId)) {
+            Player currentEditor = Bukkit.getPlayer(currentEditorId);
+            if (currentEditor != null && currentEditor.isOnline()
+                && currentEditor.getOpenInventory().getTopInventory().getHolder() instanceof BotInventoryHolder active
+                && active.botUuid.equals(botUuid)) {
+                messages.send(viewer, "error.invsee-locked", Map.of(
+                    "name", bot.getName(),
+                    "viewer", currentEditor.getName()
+                ));
+                return;
+            }
+            botEditors.remove(botUuid, currentEditorId);
+            openSessions.remove(currentEditorId);
+        }
+
+        releaseViewerSession(viewerId);
+        flushPendingSync(bot);
+
+        BotInventoryHolder holder = new BotInventoryHolder(botUuid, bot.getName());
         Component title = Component.text("假人背包: " + bot.getName(), NamedTextColor.DARK_AQUA);
         Inventory gui = Bukkit.createInventory(holder, GUI_SIZE, title);
         holder.setInventory(gui);
 
         syncBotToGui(bot, gui);
-        openSessions.put(viewer.getUniqueId(), holder);
+        openSessions.put(viewerId, holder);
+        botEditors.put(botUuid, viewerId);
         viewer.openInventory(gui);
         messages.send(viewer, "info.invsee-opened", Map.of("name", bot.getName()));
     }
@@ -67,32 +105,141 @@ public final class InventoryGuiManager {
             return;
         }
         for (Map.Entry<UUID, BotInventoryHolder> entry : Set.copyOf(openSessions.entrySet())) {
-            Player viewer = Bukkit.getPlayer(entry.getKey());
+            UUID viewerId = entry.getKey();
             BotInventoryHolder holder = entry.getValue();
+            Player viewer = Bukkit.getPlayer(viewerId);
             if (viewer == null || !viewer.isOnline()) {
-                openSessions.remove(entry.getKey());
+                openSessions.remove(viewerId);
+                botEditors.remove(holder.botUuid, viewerId);
                 continue;
             }
             FakePlayerInstance bot = botManager.getBotByUuid(holder.botUuid);
-            if (bot == null || !bot.isOnline()) {
-                openSessions.remove(entry.getKey());
+            if (bot == null || !bot.isOnline() || bot.getBukkitPlayer() == null || bot.getBukkitPlayer().isDead()) {
+                openSessions.remove(viewerId);
+                botEditors.remove(holder.botUuid, viewerId);
+                pendingSyncs.remove(holder.botUuid);
                 viewer.closeInventory();
+                continue;
+            }
+            if (pendingSyncs.containsKey(holder.botUuid)) {
                 continue;
             }
             if (viewer.getOpenInventory().getTopInventory().getHolder() instanceof BotInventoryHolder active
                 && active.botUuid.equals(holder.botUuid)) {
                 syncBotToGui(bot, active.getInventory());
             } else {
-                openSessions.remove(entry.getKey());
+                openSessions.remove(viewerId);
+                botEditors.remove(holder.botUuid, viewerId);
             }
         }
     }
 
+    public void flushAllPendingSyncs() {
+        if (botManager == null || pendingSyncs.isEmpty()) {
+            return;
+        }
+        for (UUID botUuid : Set.copyOf(pendingSyncs.keySet())) {
+            FakePlayerInstance bot = botManager.getBotByUuid(botUuid);
+            if (bot != null) {
+                flushPendingSync(bot);
+            } else {
+                pendingSyncs.remove(botUuid);
+            }
+        }
+    }
+
+    public void flushPendingSync(FakePlayerInstance bot) {
+        if (bot == null) {
+            return;
+        }
+        UUID botUuid = bot.getUniqueId();
+        PendingSync pending = pendingSyncs.remove(botUuid);
+        if (pending == null) {
+            return;
+        }
+        Player bukkitBot = bot.getBukkitPlayer();
+        if (!bot.isOnline() || bukkitBot == null || bukkitBot.isDead()) {
+            return;
+        }
+
+        PlayerInventory inv = bukkitBot.getInventory();
+        for (int idx = 0; idx < EDITABLE_COUNT; idx++) {
+            int guiSlot = editableIndexToGuiSlot(idx);
+            ItemStack before = pending.beforeEditable[idx];
+            ItemStack after = cloneOrNull(pending.gui.getItem(guiSlot));
+            if (itemsEqual(before, after)) {
+                continue;
+            }
+            if (isArmorSlot(guiSlot) && after != null && !isValidForArmorSlot(guiSlot, after)) {
+                continue;
+            }
+            ItemStack live = getBotEditableSlot(inv, idx);
+            if (itemsEqual(live, before)) {
+                setBotEditableSlot(inv, idx, after);
+            }
+        }
+
+        Player viewer = Bukkit.getPlayer(pending.viewerId);
+        if (viewer != null && viewer.isOnline()
+            && viewer.getOpenInventory().getTopInventory().getHolder() instanceof BotInventoryHolder active
+            && active.botUuid.equals(botUuid)) {
+            syncBotToGui(bot, active.getInventory());
+        }
+    }
+
+    public void notifyExternalInventoryChange(UUID botUuid) {
+        if (botUuid == null || botManager == null) {
+            return;
+        }
+        FakePlayerInstance bot = botManager.getBotByUuid(botUuid);
+        if (bot == null) {
+            pendingSyncs.remove(botUuid);
+            return;
+        }
+        flushPendingSync(bot);
+
+        UUID editorId = botEditors.get(botUuid);
+        if (editorId == null) {
+            return;
+        }
+        Player viewer = Bukkit.getPlayer(editorId);
+        if (viewer == null || !viewer.isOnline()) {
+            botEditors.remove(botUuid, editorId);
+            openSessions.remove(editorId);
+            return;
+        }
+        if (bot.isOnline() && bot.getBukkitPlayer() != null && !bot.getBukkitPlayer().isDead()
+            && viewer.getOpenInventory().getTopInventory().getHolder() instanceof BotInventoryHolder active
+            && active.botUuid.equals(botUuid)) {
+            syncBotToGui(bot, active.getInventory());
+        }
+    }
+
     public void closeAllForBot(UUID botUuid) {
+        if (botUuid == null) {
+            return;
+        }
+        FakePlayerInstance bot = botManager == null ? null : botManager.getBotByUuid(botUuid);
+        if (bot != null) {
+            flushPendingSync(bot);
+        } else {
+            pendingSyncs.remove(botUuid);
+        }
+
+        UUID editorId = botEditors.remove(botUuid);
+        if (editorId != null) {
+            openSessions.remove(editorId);
+            Player viewer = Bukkit.getPlayer(editorId);
+            if (viewer != null && viewer.isOnline()
+                && viewer.getOpenInventory().getTopInventory().getHolder() instanceof BotInventoryHolder active
+                && active.botUuid.equals(botUuid)) {
+                viewer.closeInventory();
+            }
+        }
         for (Map.Entry<UUID, BotInventoryHolder> entry : Set.copyOf(openSessions.entrySet())) {
             if (entry.getValue().botUuid.equals(botUuid)) {
-                Player viewer = Bukkit.getPlayer(entry.getKey());
                 openSessions.remove(entry.getKey());
+                Player viewer = Bukkit.getPlayer(entry.getKey());
                 if (viewer != null && viewer.isOnline()
                     && viewer.getOpenInventory().getTopInventory().getHolder() instanceof BotInventoryHolder active
                     && active.botUuid.equals(botUuid)) {
@@ -103,6 +250,14 @@ public final class InventoryGuiManager {
     }
 
     public void closeAll() {
+        for (UUID botUuid : Set.copyOf(pendingSyncs.keySet())) {
+            FakePlayerInstance bot = botManager == null ? null : botManager.getBotByUuid(botUuid);
+            if (bot != null) {
+                flushPendingSync(bot);
+            }
+        }
+        pendingSyncs.clear();
+        botEditors.clear();
         for (UUID viewerId : Set.copyOf(openSessions.keySet())) {
             Player viewer = Bukkit.getPlayer(viewerId);
             if (viewer != null && viewer.isOnline()
@@ -121,9 +276,31 @@ public final class InventoryGuiManager {
             return;
         }
         FakePlayerInstance bot = botManager == null ? null : botManager.getBotByUuid(holder.botUuid);
-        if (bot == null || !bot.isOnline()) {
+        if (bot == null || !bot.isOnline() || bot.getBukkitPlayer() == null || bot.getBukkitPlayer().isDead()) {
+            event.setCancelled(true);
+            releaseViewerSession(viewer.getUniqueId());
+            viewer.closeInventory();
+            return;
+        }
+        if (!viewer.getUniqueId().equals(botEditors.get(holder.botUuid))) {
             event.setCancelled(true);
             viewer.closeInventory();
+            return;
+        }
+        if (!viewer.hasPermission("fastfakeplayer.invsee") || !botManager.canManage(viewer, bot)) {
+            event.setCancelled(true);
+            releaseViewerSession(viewer.getUniqueId());
+            viewer.closeInventory();
+            messages.send(viewer, "error.no-permission");
+            return;
+        }
+
+        // Commit any previous click from the same tick before inspecting the new click.
+        flushPendingSync(bot);
+
+        InventoryAction action = event.getAction();
+        if (action == InventoryAction.COLLECT_TO_CURSOR) {
+            event.setCancelled(true);
             return;
         }
 
@@ -134,50 +311,134 @@ public final class InventoryGuiManager {
                 handleButtonClick(viewer, bot, rawSlot);
                 return;
             }
+            if (isArmorSlot(rawSlot)) {
+                ItemStack incoming = resolveIncomingArmorItem(viewer, event);
+                if (incoming != null && !incoming.getType().isAir() && !isValidForArmorSlot(rawSlot, incoming)) {
+                    event.setCancelled(true);
+                    return;
+                }
+            }
+        } else if (rawSlot >= GUI_SIZE) {
+            if (action == InventoryAction.MOVE_TO_OTHER_INVENTORY) {
+                event.setCancelled(true);
+                handleShiftClickFromViewerToBot(event, bot, holder.getInventory());
+                return;
+            }
+            // Click strictly inside viewer's own bottom inventory without moving into top GUI.
+            return;
+        } else {
+            // Clicked outside inventory window.
+            return;
         }
 
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            if (bot.isOnline()) {
-                syncGuiToBot(holder.getInventory(), bot);
-                syncBotToGui(bot, holder.getInventory());
-            }
-        });
+        ItemStack[] before = snapshotEditableSlots(holder.getInventory());
+        pendingSyncs.put(bot.getUniqueId(), new PendingSync(viewer.getUniqueId(), holder.getInventory(), before));
+        Bukkit.getScheduler().runTask(plugin, () -> flushPendingSync(bot));
     }
 
     public void handleDrag(InventoryDragEvent event) {
         if (!(event.getView().getTopInventory().getHolder() instanceof BotInventoryHolder holder)) {
             return;
         }
+        if (!(event.getWhoClicked() instanceof Player viewer)) {
+            return;
+        }
         FakePlayerInstance bot = botManager == null ? null : botManager.getBotByUuid(holder.botUuid);
-        if (bot == null || !bot.isOnline()) {
+        if (bot == null || !bot.isOnline() || bot.getBukkitPlayer() == null || bot.getBukkitPlayer().isDead()) {
             event.setCancelled(true);
+            releaseViewerSession(viewer.getUniqueId());
+            viewer.closeInventory();
+            return;
+        }
+        if (!viewer.getUniqueId().equals(botEditors.get(holder.botUuid))
+            || !viewer.hasPermission("fastfakeplayer.invsee")
+            || !botManager.canManage(viewer, bot)) {
+            event.setCancelled(true);
+            viewer.closeInventory();
             return;
         }
 
+        boolean touchesTop = false;
         for (int rawSlot : event.getRawSlots()) {
-            if (rawSlot >= 0 && rawSlot < GUI_SIZE && isDecorativeOrButtonSlot(rawSlot)) {
-                event.setCancelled(true);
-                return;
+            if (rawSlot >= 0 && rawSlot < GUI_SIZE) {
+                touchesTop = true;
+                if (isDecorativeOrButtonSlot(rawSlot)) {
+                    event.setCancelled(true);
+                    return;
+                }
+                if (isArmorSlot(rawSlot) && !isValidForArmorSlot(rawSlot, event.getOldCursor())) {
+                    event.setCancelled(true);
+                    return;
+                }
             }
         }
+        if (!touchesTop) {
+            return;
+        }
 
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            if (bot.isOnline()) {
-                syncGuiToBot(holder.getInventory(), bot);
-                syncBotToGui(bot, holder.getInventory());
-            }
-        });
+        flushPendingSync(bot);
+        ItemStack[] before = snapshotEditableSlots(holder.getInventory());
+        pendingSyncs.put(bot.getUniqueId(), new PendingSync(viewer.getUniqueId(), holder.getInventory(), before));
+        Bukkit.getScheduler().runTask(plugin, () -> flushPendingSync(bot));
     }
 
     public void handleClose(InventoryCloseEvent event) {
         if (!(event.getInventory().getHolder() instanceof BotInventoryHolder holder)) {
             return;
         }
-        openSessions.remove(event.getPlayer().getUniqueId());
-        FakePlayerInstance bot = botManager == null ? null : botManager.getBotByUuid(holder.botUuid);
-        if (bot != null && bot.isOnline()) {
-            syncGuiToBot(holder.getInventory(), bot);
+        UUID viewerId = event.getPlayer().getUniqueId();
+        openSessions.remove(viewerId);
+        botEditors.remove(holder.botUuid, viewerId);
+
+        PendingSync pending = pendingSyncs.get(holder.botUuid);
+        if (pending != null && pending.viewerId.equals(viewerId)) {
+            FakePlayerInstance bot = botManager == null ? null : botManager.getBotByUuid(holder.botUuid);
+            if (bot != null) {
+                flushPendingSync(bot);
+            } else {
+                pendingSyncs.remove(holder.botUuid);
+            }
         }
+    }
+
+    private void handleShiftClickFromViewerToBot(InventoryClickEvent event, FakePlayerInstance bot, Inventory gui) {
+        ItemStack clicked = event.getCurrentItem();
+        if (clicked == null || clicked.getType().isAir()) {
+            return;
+        }
+        Player bukkitBot = bot.getBukkitPlayer();
+        if (bukkitBot == null || bukkitBot.isDead()) {
+            return;
+        }
+
+        ItemStack remaining = clicked.clone();
+        PlayerInventory botInv = bukkitBot.getInventory();
+
+        // First stack into matching partial slots in 0..35.
+        int maxStack = remaining.getMaxStackSize();
+        for (int slot = 0; slot < 36 && remaining.getAmount() > 0; slot++) {
+            ItemStack existing = botInv.getItem(slot);
+            if (existing != null && !existing.getType().isAir()
+                && existing.isSimilar(remaining) && existing.getAmount() < maxStack) {
+                int space = maxStack - existing.getAmount();
+                int transfer = Math.min(space, remaining.getAmount());
+                existing.setAmount(existing.getAmount() + transfer);
+                botInv.setItem(slot, existing);
+                remaining.setAmount(remaining.getAmount() - transfer);
+            }
+        }
+
+        // Then fill empty slots in 0..35.
+        for (int slot = 0; slot < 36 && remaining.getAmount() > 0; slot++) {
+            ItemStack existing = botInv.getItem(slot);
+            if (existing == null || existing.getType().isAir()) {
+                botInv.setItem(slot, remaining.clone());
+                remaining.setAmount(0);
+            }
+        }
+
+        event.setCurrentItem(remaining.getAmount() > 0 ? remaining : null);
+        syncBotToGui(bot, gui);
     }
 
     private void handleButtonClick(Player viewer, FakePlayerInstance bot, int rawSlot) {
@@ -193,9 +454,16 @@ public final class InventoryGuiManager {
         }
 
         if (rawSlot == SLOT_SAVE && botManager != null) {
-            botManager.saveBotAsync(bot);
-            messages.send(viewer, "info.saved-one", Map.of("name", bot.getName()));
+            if (!viewer.hasPermission("fastfakeplayer.save")) {
+                messages.send(viewer, "error.no-permission");
+                return;
+            }
+            botManager.saveBotForSender(viewer, bot);
         } else if (rawSlot == SLOT_STOP_ACTIONS && botManager != null) {
+            if (!viewer.hasPermission("fastfakeplayer.action")) {
+                messages.send(viewer, "error.no-permission");
+                return;
+            }
             botManager.stopAction(bot, null);
             messages.send(viewer, "info.action-stopped", Map.of(
                 "name", bot.getName(),
@@ -204,6 +472,13 @@ public final class InventoryGuiManager {
             syncBotToGui(bot, viewer.getOpenInventory().getTopInventory());
         } else if (rawSlot == SLOT_CLOSE) {
             viewer.closeInventory();
+        }
+    }
+
+    private void releaseViewerSession(UUID viewerId) {
+        BotInventoryHolder old = openSessions.remove(viewerId);
+        if (old != null) {
+            botEditors.remove(old.botUuid, viewerId);
         }
     }
 
@@ -216,8 +491,7 @@ public final class InventoryGuiManager {
         int heldSlot = inv.getHeldItemSlot();
 
         for (int i = 0; i < 36; i++) {
-            ItemStack item = inv.getItem(i);
-            gui.setItem(i, item == null ? null : item.clone());
+            gui.setItem(i, cloneOrNull(inv.getItem(i)));
         }
 
         for (int i = 0; i < 9; i++) {
@@ -248,12 +522,12 @@ public final class InventoryGuiManager {
         gui.setItem(50, createPane(
             Material.BLACK_STAINED_GLASS_PANE,
             Component.text("左方 5 格: 头盔/胸甲/护腿/靴子/副手", NamedTextColor.YELLOW),
-            List.of(Component.text("直接放入或取出物品即可实时同步", NamedTextColor.GRAY))
+            List.of(Component.text("盔甲槽已启用类型校验，单人互斥编辑防刷物", NamedTextColor.GRAY))
         ));
         gui.setItem(SLOT_SAVE, createPane(
             Material.WRITABLE_BOOK,
             Component.text("立即保存假人快照", NamedTextColor.AQUA),
-            List.of(Component.text("点击将位置/背包/设置写入存储", NamedTextColor.GRAY))
+            List.of(Component.text("常驻/管理员保存完整状态，普通假人保存模板", NamedTextColor.GRAY))
         ));
         gui.setItem(SLOT_STOP_ACTIONS, createPane(
             Material.REDSTONE,
@@ -265,22 +539,6 @@ public final class InventoryGuiManager {
             Component.text("关闭界面", NamedTextColor.RED),
             List.of()
         ));
-    }
-
-    private void syncGuiToBot(Inventory gui, FakePlayerInstance bot) {
-        Player bukkit = bot.getBukkitPlayer();
-        if (bukkit == null) {
-            return;
-        }
-        PlayerInventory inv = bukkit.getInventory();
-        for (int i = 0; i < 36; i++) {
-            inv.setItem(i, cloneOrNull(gui.getItem(i)));
-        }
-        inv.setHelmet(cloneOrNull(gui.getItem(SLOT_HELMET)));
-        inv.setChestplate(cloneOrNull(gui.getItem(SLOT_CHESTPLATE)));
-        inv.setLeggings(cloneOrNull(gui.getItem(SLOT_LEGGINGS)));
-        inv.setBoots(cloneOrNull(gui.getItem(SLOT_BOOTS)));
-        inv.setItemInOffHand(cloneOrNull(gui.getItem(SLOT_OFFHAND)));
     }
 
     private ItemStack createInfoItem(FakePlayerInstance bot, Player bukkit) {
@@ -311,12 +569,112 @@ public final class InventoryGuiManager {
         return stack;
     }
 
+    private static ItemStack[] snapshotEditableSlots(Inventory gui) {
+        ItemStack[] snapshot = new ItemStack[EDITABLE_COUNT];
+        for (int idx = 0; idx < EDITABLE_COUNT; idx++) {
+            snapshot[idx] = cloneOrNull(gui.getItem(editableIndexToGuiSlot(idx)));
+        }
+        return snapshot;
+    }
+
+    private static int editableIndexToGuiSlot(int idx) {
+        if (idx < 36) {
+            return idx;
+        }
+        return SLOT_HELMET + (idx - 36);
+    }
+
+    private static ItemStack getBotEditableSlot(PlayerInventory inv, int idx) {
+        if (idx < 36) {
+            return cloneOrNull(inv.getItem(idx));
+        }
+        return switch (idx) {
+            case 36 -> cloneOrNull(inv.getHelmet());
+            case 37 -> cloneOrNull(inv.getChestplate());
+            case 38 -> cloneOrNull(inv.getLeggings());
+            case 39 -> cloneOrNull(inv.getBoots());
+            case 40 -> cloneOrNull(inv.getItemInOffHand());
+            default -> null;
+        };
+    }
+
+    private static void setBotEditableSlot(PlayerInventory inv, int idx, ItemStack stack) {
+        ItemStack copy = cloneOrNull(stack);
+        if (idx < 36) {
+            inv.setItem(idx, copy);
+            return;
+        }
+        switch (idx) {
+            case 36 -> inv.setHelmet(copy);
+            case 37 -> inv.setChestplate(copy);
+            case 38 -> inv.setLeggings(copy);
+            case 39 -> inv.setBoots(copy);
+            case 40 -> inv.setItemInOffHand(copy);
+            default -> {
+            }
+        }
+    }
+
+    private static ItemStack resolveIncomingArmorItem(Player viewer, InventoryClickEvent event) {
+        InventoryAction action = event.getAction();
+        if (action == InventoryAction.HOTBAR_SWAP || action == InventoryAction.HOTBAR_MOVE_AND_READD) {
+            if (event.getClick() == ClickType.SWAP_OFFHAND) {
+                return viewer.getInventory().getItemInOffHand();
+            }
+            int btn = event.getHotbarButton();
+            if (btn >= 0 && btn < 9) {
+                return viewer.getInventory().getItem(btn);
+            }
+            return null;
+        }
+        if (action == InventoryAction.PLACE_ALL
+            || action == InventoryAction.PLACE_ONE
+            || action == InventoryAction.PLACE_SOME
+            || action == InventoryAction.SWAP_WITH_CURSOR) {
+            return event.getCursor();
+        }
+        return null;
+    }
+
+    private static boolean isArmorSlot(int rawSlot) {
+        return rawSlot >= SLOT_HELMET && rawSlot <= SLOT_BOOTS;
+    }
+
+    private static boolean isValidForArmorSlot(int rawSlot, ItemStack item) {
+        if (item == null || item.getType().isAir()) {
+            return true;
+        }
+        EquipmentSlot slot = item.getType().getEquipmentSlot();
+        return switch (rawSlot) {
+            case SLOT_HELMET -> slot == EquipmentSlot.HEAD;
+            case SLOT_CHESTPLATE -> slot == EquipmentSlot.CHEST;
+            case SLOT_LEGGINGS -> slot == EquipmentSlot.LEGS;
+            case SLOT_BOOTS -> slot == EquipmentSlot.FEET;
+            default -> true;
+        };
+    }
+
+    private static boolean itemsEqual(ItemStack a, ItemStack b) {
+        boolean aEmpty = (a == null || a.getType().isAir());
+        boolean bEmpty = (b == null || b.getType().isAir());
+        if (aEmpty && bEmpty) {
+            return true;
+        }
+        if (aEmpty || bEmpty) {
+            return false;
+        }
+        return a.getAmount() == b.getAmount() && a.isSimilar(b);
+    }
+
     private static ItemStack cloneOrNull(ItemStack stack) {
         return (stack == null || stack.getType().isAir()) ? null : stack.clone();
     }
 
     private static boolean isDecorativeOrButtonSlot(int rawSlot) {
         return (rawSlot >= 36 && rawSlot <= 44) || (rawSlot >= 50 && rawSlot <= 53);
+    }
+
+    private record PendingSync(UUID viewerId, Inventory gui, ItemStack[] beforeEditable) {
     }
 
     public static final class BotInventoryHolder implements InventoryHolder {

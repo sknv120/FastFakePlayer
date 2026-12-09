@@ -18,13 +18,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 public final class YamlBotStorage implements BotStorage {
     private final Path directory;
+    private final Logger logger;
 
-    public YamlBotStorage(Path directory) {
+    public YamlBotStorage(Path directory, Logger logger) {
         this.directory = directory;
+        this.logger = logger;
     }
 
     @Override
@@ -269,6 +273,9 @@ public final class YamlBotStorage implements BotStorage {
             data.setPatrolling(yml.getBoolean("patrol.enabled", false));
             return data;
         } catch (Exception e) {
+            if (logger != null) {
+                logger.log(Level.WARNING, "Failed to read YAML bot profile: " + file.getFileName(), e);
+            }
             return null;
         }
     }

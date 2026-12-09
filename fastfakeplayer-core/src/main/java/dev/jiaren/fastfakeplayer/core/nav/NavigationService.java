@@ -58,6 +58,12 @@ public final class NavigationService {
             return -1;
         }
 
+        // Release any displaced active navigation task so its pause locks are never leaked.
+        ActiveNavTask displaced = activeTasks.remove(bot.getUniqueId());
+        if (displaced != null && displaced.onFailed != null) {
+            displaced.onFailed.run();
+        }
+
         Location start = player.getLocation();
         if (start.getWorld() != null && start.getWorld().equals(target.getWorld())
             && horizontalDistance(start, target) <= Math.max(0.75, arrivalDistance)
@@ -117,13 +123,16 @@ public final class NavigationService {
         if (bot == null) {
             return;
         }
-        activeTasks.remove(bot.getUniqueId());
+        ActiveNavTask displaced = activeTasks.remove(bot.getUniqueId());
         if (stopPatrol) {
             bot.setPatrolling(false);
             patrolStates.remove(bot.getUniqueId());
         }
         bot.setMoveDirection(BotMoveDirection.NONE);
         bot.setCurrentTaskLabel("");
+        if (displaced != null && displaced.onFailed != null) {
+            displaced.onFailed.run();
+        }
     }
 
     public boolean startPatrol(FakePlayerInstance bot) {
@@ -282,7 +291,7 @@ public final class NavigationService {
     }
 
     private void finishTaskArrived(FakePlayerInstance bot, ActiveNavTask task) {
-        activeTasks.remove(bot.getUniqueId());
+        activeTasks.remove(bot.getUniqueId(), task);
         bot.getBridge().setMoveInput(0.0f, 0.0f);
         bot.setCurrentTaskLabel("");
         if (task.onArrived != null) {
@@ -291,7 +300,7 @@ public final class NavigationService {
     }
 
     private void finishTaskFailed(FakePlayerInstance bot, ActiveNavTask task) {
-        activeTasks.remove(bot.getUniqueId());
+        activeTasks.remove(bot.getUniqueId(), task);
         bot.getBridge().setMoveInput(0.0f, 0.0f);
         bot.setCurrentTaskLabel("");
         if (task.onFailed != null) {
@@ -300,7 +309,9 @@ public final class NavigationService {
     }
 
     private static void openDoorIfNeeded(Block block) {
-        if (block.getBlockData() instanceof Openable openable && !openable.isOpen()) {
+        if (AStarPathfinder.isManuallyOpenable(block)
+            && block.getBlockData() instanceof Openable openable
+            && !openable.isOpen()) {
             openable.setOpen(true);
             block.setBlockData(openable, true);
         }

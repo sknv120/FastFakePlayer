@@ -237,4 +237,39 @@ public final class BotProfileData {
     public void setPatrolling(boolean patrolling) {
         this.patrolling = patrolling;
     }
+
+    public boolean hasStoredInventory() {
+        return !getInventoryBase64().isEmpty()
+            || !getArmorBase64().isEmpty()
+            || !getOffhandBase64().isEmpty();
+    }
+
+    public BotProfileData copyWithoutInventory() {
+        BotProfileData copy = new BotProfileData();
+        copy.setKey(key);
+        copy.setUuid(uuid);
+        copy.setName(name);
+        copy.setOwnerUuid(ownerUuid);
+        copy.setOwnerName(ownerName);
+        copy.setWorldName(worldName);
+        copy.setX(x);
+        copy.setY(y);
+        copy.setZ(z);
+        copy.setYaw(yaw);
+        copy.setPitch(pitch);
+        copy.setHeldSlot(heldSlot);
+        copy.setSkin(skin);
+        copy.setSettings(settings == null ? new BotSettings() : settings.copy());
+        copy.setInventoryBase64("");
+        copy.setArmorBase64("");
+        copy.setOffhandBase64("");
+        copy.setLifespanMinutes(lifespanMinutes);
+        copy.setCreatedAtMillis(createdAtMillis);
+        copy.setSavedAtMillis(System.currentTimeMillis());
+        copy.setActiveActions(activeActions);
+        copy.setRestockTargets(restockTargets);
+        copy.setPatrolWaypoints(patrolWaypoints);
+        copy.setPatrolling(patrolling);
+        return copy;
+    }
 }

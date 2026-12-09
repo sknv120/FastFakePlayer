@@ -6,6 +6,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.Locale;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 public final class PluginConfig {
     public enum StorageType {
@@ -75,6 +76,7 @@ public final class PluginConfig {
     private boolean restockEnabled;
     private boolean restockWalkToContainer;
     private int restockSearchRadius;
+    private boolean restockRespectProtectionPlugins;
     private int restockCheckIntervalTicks;
     private double restockTriggerRatio;
     private int restockDefaultTargetAmount;
@@ -129,7 +131,12 @@ public final class PluginConfig {
         this.maxPerPlayer = Math.max(1, cfg.getInt("limits.max-per-player", 3));
         this.maxLifespanMinutes = Math.max(0, cfg.getInt("limits.max-lifespan-minutes", 0));
         String regex = cfg.getString("limits.name-regex", "^[a-zA-Z0-9_]{1,14}$");
-        this.namePattern = Pattern.compile(regex);
+        try {
+            this.namePattern = Pattern.compile(regex);
+        } catch (PatternSyntaxException e) {
+            plugin.getLogger().warning("Invalid limits.name-regex '" + regex + "', falling back to default ^[a-zA-Z0-9_]{1,14}$");
+            this.namePattern = Pattern.compile("^[a-zA-Z0-9_]{1,14}$");
+        }
         this.preventDuplicateRealPlayerName = cfg.getBoolean("limits.prevent-duplicate-real-player-name", true);
 
         this.tabFormat = cfg.getString("appearance.tab-format", "<gray>[假人]</gray> <aqua><name></aqua>");
@@ -161,6 +168,7 @@ public final class PluginConfig {
         this.restockEnabled = cfg.getBoolean("restock.enabled", true);
         this.restockWalkToContainer = cfg.getBoolean("restock.walk-to-container", true);
         this.restockSearchRadius = Math.max(2, Math.min(32, cfg.getInt("restock.search-radius", 12)));
+        this.restockRespectProtectionPlugins = cfg.getBoolean("restock.respect-protection-plugins", true);
         this.restockCheckIntervalTicks = Math.max(10, cfg.getInt("restock.check-interval-ticks", 40));
         this.restockTriggerRatio = Math.max(0.0, Math.min(0.95, cfg.getDouble("restock.trigger-ratio", 0.25)));
         this.restockDefaultTargetAmount = Math.max(1, Math.min(2304, cfg.getInt("restock.default-target-amount", 64)));
@@ -306,6 +314,10 @@ public final class PluginConfig {
 
     public int getRestockSearchRadius() {
         return restockSearchRadius;
+    }
+
+    public boolean isRestockRespectProtectionPlugins() {
+        return restockRespectProtectionPlugins;
     }
 
     public int getRestockCheckIntervalTicks() {

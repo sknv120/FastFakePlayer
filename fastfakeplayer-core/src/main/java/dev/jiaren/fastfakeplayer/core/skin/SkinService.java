@@ -10,6 +10,7 @@ import com.google.gson.reflect.TypeToken;
 import dev.jiaren.fastfakeplayer.api.BotSkin;
 import dev.jiaren.fastfakeplayer.core.config.PluginConfig;
 
+import java.io.IOException;
 import java.lang.reflect.Type;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -19,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
@@ -31,12 +33,15 @@ import java.util.logging.Logger;
 
 public final class SkinService {
     private static final Type CACHE_MAP_TYPE = new TypeToken<Map<String, BotSkin>>() { }.getType();
+    private static final long NEGATIVE_CACHE_TTL_MS = 10 * 60_000L;
 
     private final PluginConfig config;
     private final Logger logger;
     private final Path cacheFile;
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
     private final Map<String, BotSkin> cache = new ConcurrentHashMap<>();
+    private final Map<String, Long> negativeCacheUntil = new ConcurrentHashMap<>();
+    private final Map<String, CompletableFuture<Optional<BotSkin>>> inFlight = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "FFP-SkinFetcher");
         t.setDaemon(true);
@@ -66,6 +71,7 @@ public final class SkinService {
         }
         long ttlMillis = config.getSkinCacheTtlMinutes() * 60_000L;
         if (System.currentTimeMillis() - skin.fetchedAtMillis() > ttlMillis) {
+            cache.remove(key, skin);
             return Optional.empty();
         }
         return Optional.of(skin);
@@ -81,17 +87,30 @@ public final class SkinService {
         }
 
         String trimmed = skinName.trim();
-        return CompletableFuture.supplyAsync(() -> {
+        String key = trimmed.toLowerCase(Locale.ROOT);
+        long now = System.currentTimeMillis();
+        Long blockedUntil = negativeCacheUntil.get(key);
+        if (blockedUntil != null) {
+            if (now < blockedUntil) {
+                return CompletableFuture.completedFuture(Optional.empty());
+            }
+            negativeCacheUntil.remove(key, blockedUntil);
+        }
+
+        return inFlight.computeIfAbsent(key, k -> CompletableFuture.supplyAsync(() -> {
             Optional<BotSkin> fetched = fetchFromMojang(trimmed);
             if (fetched.isEmpty()) {
                 fetched = fetchFromAshcon(trimmed);
             }
             if (fetched.isPresent()) {
-                cache.put(trimmed.toLowerCase(Locale.ROOT), fetched.get());
+                cache.put(k, fetched.get());
+                negativeCacheUntil.remove(k);
                 saveCacheToDisk();
+            } else {
+                negativeCacheUntil.put(k, System.currentTimeMillis() + NEGATIVE_CACHE_TTL_MS);
             }
             return fetched;
-        }, executor);
+        }, executor).whenComplete((res, ex) -> inFlight.remove(k)));
     }
 
     private Optional<BotSkin> fetchFromMojang(String skinName) {
@@ -100,7 +119,7 @@ public final class SkinService {
             HttpRequest profileReq = HttpRequest.newBuilder()
                 .uri(URI.create("https://api.mojang.com/users/profiles/minecraft/" + encoded))
                 .timeout(Duration.ofMillis(config.getSkinFetchTimeoutMs()))
-                .header("User-Agent", "FastFakePlayer/1.0")
+                .header("User-Agent", "FastFakePlayer/1.1")
                 .GET()
                 .build();
 
@@ -118,7 +137,7 @@ public final class SkinService {
             HttpRequest sessionReq = HttpRequest.newBuilder()
                 .uri(URI.create("https://sessionserver.mojang.com/session/minecraft/profile/" + rawUuid + "?unsigned=false"))
                 .timeout(Duration.ofMillis(config.getSkinFetchTimeoutMs()))
-                .header("User-Agent", "FastFakePlayer/1.0")
+                .header("User-Agent", "FastFakePlayer/1.1")
                 .GET()
                 .build();
 
@@ -136,7 +155,9 @@ public final class SkinService {
                 JsonObject prop = element.getAsJsonObject();
                 if ("textures".equals(prop.get("name").getAsString())) {
                     String value = prop.get("value").getAsString();
-                    String signature = prop.has("signature") ? prop.get("signature").getAsString() : "";
+                    String signature = (prop.has("signature") && !prop.get("signature").isJsonNull())
+                        ? normalizeSignature(prop.get("signature").getAsString())
+                        : null;
                     return Optional.of(new BotSkin(skinName, value, signature, System.currentTimeMillis()));
                 }
             }
@@ -154,7 +175,7 @@ public final class SkinService {
             HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create("https://api.ashcon.app/mojang/v2/user/" + encoded))
                 .timeout(Duration.ofMillis(config.getSkinFetchTimeoutMs()))
-                .header("User-Agent", "FastFakePlayer/1.0")
+                .header("User-Agent", "FastFakePlayer/1.1")
                 .GET()
                 .build();
 
@@ -176,9 +197,9 @@ public final class SkinService {
                 return Optional.empty();
             }
             String value = raw.get("value").getAsString();
-            String signature = raw.has("signature") && !raw.get("signature").isJsonNull()
-                ? raw.get("signature").getAsString()
-                : "";
+            String signature = (raw.has("signature") && !raw.get("signature").isJsonNull())
+                ? normalizeSignature(raw.get("signature").getAsString())
+                : null;
             return Optional.of(new BotSkin(skinName, value, signature, System.currentTimeMillis()));
         } catch (Exception e) {
             if (config.isDebug()) {
@@ -186,6 +207,20 @@ public final class SkinService {
             }
         }
         return Optional.empty();
+    }
+
+    private static String normalizeSignature(String raw) {
+        return (raw == null || raw.isBlank()) ? null : raw;
+    }
+
+    private void pruneExpired() {
+        long now = System.currentTimeMillis();
+        long ttlMillis = config.getSkinCacheTtlMinutes() * 60_000L;
+        cache.entrySet().removeIf(entry -> {
+            BotSkin skin = entry.getValue();
+            return skin == null || !skin.isValid() || (now - skin.fetchedAtMillis() > ttlMillis);
+        });
+        negativeCacheUntil.entrySet().removeIf(entry -> now >= entry.getValue());
     }
 
     private void loadCacheFromDisk() {
@@ -196,22 +231,36 @@ public final class SkinService {
             String json = Files.readString(cacheFile, StandardCharsets.UTF_8);
             Map<String, BotSkin> loaded = gson.fromJson(json, CACHE_MAP_TYPE);
             if (loaded != null) {
-                cache.putAll(loaded);
+                for (Map.Entry<String, BotSkin> entry : loaded.entrySet()) {
+                    BotSkin skin = entry.getValue();
+                    if (skin != null && skin.isValid()) {
+                        cache.put(
+                            entry.getKey().toLowerCase(Locale.ROOT),
+                            new BotSkin(skin.sourceName(), skin.textureValue(), normalizeSignature(skin.textureSignature()), skin.fetchedAtMillis())
+                        );
+                    }
+                }
+                pruneExpired();
             }
         } catch (Exception e) {
-            if (config.isDebug()) {
-                logger.warning("Failed to load skin cache: " + e.getMessage());
-            }
+            logger.warning("Failed to load skin cache: " + e.getMessage());
         }
     }
 
     private synchronized void saveCacheToDisk() {
         try {
+            pruneExpired();
             Path parent = cacheFile.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Files.writeString(cacheFile, gson.toJson(cache), StandardCharsets.UTF_8);
+            Path temp = cacheFile.resolveSibling("skin-cache.json.tmp");
+            Files.writeString(temp, gson.toJson(cache), StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, cacheFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException ex) {
+                Files.move(temp, cacheFile, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (Exception e) {
             if (config.isDebug()) {
                 logger.warning("Failed to save skin cache: " + e.getMessage());
@@ -222,5 +271,9 @@ public final class SkinService {
     public void shutdown() {
         saveCacheToDisk();
         executor.shutdownNow();
+        try {
+            httpClient.close();
+        } catch (Throwable ignored) {
+        }
     }
 }

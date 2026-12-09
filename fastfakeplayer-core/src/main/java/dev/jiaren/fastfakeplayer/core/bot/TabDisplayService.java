@@ -11,6 +11,7 @@ import org.bukkit.scoreboard.ScoreboardManager;
 import org.bukkit.scoreboard.Team;
 
 import java.util.Map;
+import java.util.Objects;
 
 public final class TabDisplayService {
     private static final String BOT_TEAM_NAME = "ffp_bots";
@@ -18,11 +19,14 @@ public final class TabDisplayService {
     private final PluginConfig config;
     private final MessageService messages;
     private final PlaceholderApiHook papiHook;
+    private String lastAppliedPrefix;
+    private String lastAppliedSuffix;
 
     public TabDisplayService(PluginConfig config, MessageService messages, PlaceholderApiHook papiHook) {
         this.config = config;
         this.messages = messages;
         this.papiHook = papiHook;
+        cleanupTeam();
     }
 
     public void applyTabStyle(FakePlayerInstance instance) {
@@ -53,6 +57,8 @@ public final class TabDisplayService {
         String rawSuffix = config.getNametagSuffix();
         team.prefix(rawPrefix.isEmpty() ? Component.empty() : messages.parse(rawPrefix, Map.of()));
         team.suffix(rawSuffix.isEmpty() ? Component.empty() : messages.parse(rawSuffix, Map.of()));
+        this.lastAppliedPrefix = rawPrefix;
+        this.lastAppliedSuffix = rawSuffix;
     }
 
     private void applyNametagTeam(String entryName) {
@@ -66,8 +72,12 @@ public final class TabDisplayService {
         if (team == null) {
             return;
         }
-        team.prefix(rawPrefix.isEmpty() ? Component.empty() : messages.parse(rawPrefix, Map.of()));
-        team.suffix(rawSuffix.isEmpty() ? Component.empty() : messages.parse(rawSuffix, Map.of()));
+        if (!Objects.equals(rawPrefix, lastAppliedPrefix) || !Objects.equals(rawSuffix, lastAppliedSuffix)) {
+            team.prefix(rawPrefix.isEmpty() ? Component.empty() : messages.parse(rawPrefix, Map.of()));
+            team.suffix(rawSuffix.isEmpty() ? Component.empty() : messages.parse(rawSuffix, Map.of()));
+            this.lastAppliedPrefix = rawPrefix;
+            this.lastAppliedSuffix = rawSuffix;
+        }
         if (!team.hasEntry(entryName)) {
             team.addEntry(entryName);
         }
@@ -100,6 +110,8 @@ public final class TabDisplayService {
                 team.removeEntry(entry);
             }
         }
+        this.lastAppliedPrefix = null;
+        this.lastAppliedSuffix = null;
     }
 
     private Team getOrCreateBotTeam() {

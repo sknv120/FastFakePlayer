@@ -24,6 +24,7 @@ import dev.jorel.commandapi.arguments.LocationType;
 import dev.jorel.commandapi.arguments.MultiLiteralArgument;
 import dev.jorel.commandapi.arguments.StringArgument;
 import dev.jorel.commandapi.arguments.WorldArgument;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -239,14 +240,15 @@ public final class FastFakePlayerCommands {
                     String status = (bot.getSettings().isResident() ? "[常驻] " : "")
                         + bot.getCurrentTaskSummary()
                         + (remain >= 0 ? " (" + remain + "s)" : "");
+                    boolean showCoords = botManager.canManage(sender, bot);
 
                     messages.sendRaw(sender, "info.list-entry", Map.of(
                         "name", bot.getName(),
                         "owner", bot.getOwnerName(),
-                        "world", loc.getWorld() != null ? loc.getWorld().getName() : "?",
-                        "x", String.valueOf(loc.getBlockX()),
-                        "y", String.valueOf(loc.getBlockY()),
-                        "z", String.valueOf(loc.getBlockZ()),
+                        "world", showCoords ? (loc.getWorld() != null ? loc.getWorld().getName() : "?") : "隐藏",
+                        "x", showCoords ? String.valueOf(loc.getBlockX()) : "?",
+                        "y", showCoords ? String.valueOf(loc.getBlockY()) : "?",
+                        "z", showCoords ? String.valueOf(loc.getBlockZ()) : "?",
                         "status", status
                     ));
                 }
@@ -267,6 +269,7 @@ public final class FastFakePlayerCommands {
                 Player bp = bot.getBukkitPlayer();
                 Location loc = bp.getLocation();
                 BotSettings s = bot.getSettings();
+                boolean showCoords = botManager.canManage(sender, bot);
                 String actionList = bot.getActiveActions().values().stream()
                     .map(a -> a.getType().getId() + "(" + a.getMode().getId()
                         + (a.getMode() == BotActionMode.INTERVAL ? ":" + a.getIntervalTicks() + "t" : "") + ")")
@@ -286,12 +289,12 @@ public final class FastFakePlayerCommands {
                         Map.entry("owner", bot.getOwnerName()),
                         Map.entry("skin", bot.getSkin().isValid() ? bot.getSkin().sourceName() : "默认"),
                         Map.entry("task", bot.getCurrentTaskSummary()),
-                        Map.entry("world", loc.getWorld() != null ? loc.getWorld().getName() : "?"),
-                        Map.entry("x", String.format(Locale.ROOT, "%.1f", loc.getX())),
-                        Map.entry("y", String.format(Locale.ROOT, "%.1f", loc.getY())),
-                        Map.entry("z", String.format(Locale.ROOT, "%.1f", loc.getZ())),
-                        Map.entry("yaw", String.format(Locale.ROOT, "%.1f", loc.getYaw())),
-                        Map.entry("pitch", String.format(Locale.ROOT, "%.1f", loc.getPitch())),
+                        Map.entry("world", showCoords ? (loc.getWorld() != null ? loc.getWorld().getName() : "?") : "隐藏"),
+                        Map.entry("x", showCoords ? String.format(Locale.ROOT, "%.1f", loc.getX()) : "?"),
+                        Map.entry("y", showCoords ? String.format(Locale.ROOT, "%.1f", loc.getY()) : "?"),
+                        Map.entry("z", showCoords ? String.format(Locale.ROOT, "%.1f", loc.getZ()) : "?"),
+                        Map.entry("yaw", showCoords ? String.format(Locale.ROOT, "%.1f", loc.getYaw()) : "?"),
+                        Map.entry("pitch", showCoords ? String.format(Locale.ROOT, "%.1f", loc.getPitch()) : "?"),
                         Map.entry("hp", String.format(Locale.ROOT, "%.1f", bp.getHealth())),
                         Map.entry("food", String.valueOf(bp.getFoodLevel())),
                         Map.entry("slot", String.valueOf(bp.getInventory().getHeldItemSlot())),
@@ -502,6 +505,10 @@ public final class FastFakePlayerCommands {
                             return;
                         }
                         Location botEye = bot.getBukkitPlayer().getEyeLocation();
+                        if (botEye.getWorld() == null || !botEye.getWorld().equals(p.getWorld())) {
+                            messages.send(sender, "error.different-world", Map.of("name", bot.getName()));
+                            return;
+                        }
                         Vector vec = p.getEyeLocation().toVector().subtract(botEye.toVector());
                         Location calc = botEye.clone().setDirection(vec);
                         yaw = calc.getYaw();
@@ -741,6 +748,8 @@ public final class FastFakePlayerCommands {
                             messages.send(sender, "error.restock-disabled");
                         } else if (res == -3) {
                             messages.send(sender, "error.restock-empty", Map.of("name", bot.getName()));
+                        } else if (res == -4) {
+                            messages.send(sender, "error.restock-busy", Map.of("name", bot.getName()));
                         } else if (res == -1) {
                             messages.send(sender, "error.restock-no-container", Map.of("name", bot.getName()));
                         } else if (config.isRestockWalkToContainer() && res > 0) {
@@ -791,7 +800,7 @@ public final class FastFakePlayerCommands {
                 Player bp = bot.getBukkitPlayer();
                 Entity nearest = bp.getNearbyEntities(4.0, 4.0, 4.0).stream()
                     .filter(e -> !e.getUniqueId().equals(bp.getUniqueId()))
-                    .filter(e -> e instanceof Vehicle)
+                    .filter(e -> e instanceof Vehicle && e.getPassengers().isEmpty())
                     .min(Comparator.comparingDouble(e -> e.getLocation().distanceSquared(bp.getLocation())))
                     .orElse(null);
 
@@ -870,7 +879,7 @@ public final class FastFakePlayerCommands {
                 }
                 bot.applySettingsToEntity();
                 if ("resident".equals(option)) {
-                    botManager.saveBotAsync(bot);
+                    botManager.saveBotForSender(sender, bot);
                 }
                 messages.send(sender, "info.config-updated", Map.of(
                     "name", bot.getName(),
@@ -894,18 +903,7 @@ public final class FastFakePlayerCommands {
             .executes((sender, args) -> {
                 String target = args.getOptional("target").map(String.class::cast).orElse("all");
                 if ("all".equalsIgnoreCase(target)) {
-                    if (!sender.hasPermission("fastfakeplayer.admin") && !sender.hasPermission("fastfakeplayer.manage.others")) {
-                        int saved = 0;
-                        for (FakePlayerInstance bot : botManager.getAllBots()) {
-                            if (botManager.canManage(sender, bot)) {
-                                botManager.saveBotAsync(bot);
-                                saved++;
-                            }
-                        }
-                        messages.send(sender, "info.saved-all", Map.of("count", String.valueOf(saved)));
-                        return;
-                    }
-                    int count = botManager.saveAllOnlineBotsAsync();
+                    int count = botManager.saveAllOnlineBotsForSender(sender);
                     messages.send(sender, "info.saved-all", Map.of("count", String.valueOf(count)));
                     return;
                 }
@@ -913,8 +911,7 @@ public final class FastFakePlayerCommands {
                 if (bot == null) {
                     return;
                 }
-                botManager.saveBotAsync(bot);
-                messages.send(sender, "info.saved-one", Map.of("name", bot.getName()));
+                botManager.saveBotForSender(sender, bot);
             });
     }
 
@@ -930,32 +927,47 @@ public final class FastFakePlayerCommands {
                 if (!botManager.canSpawnMore(sender)) {
                     return;
                 }
-                Optional<BotProfileData> profileOpt = botManager.loadSavedProfile(name);
-                if (profileOpt.isEmpty()) {
-                    messages.send(sender, "error.saved-bot-not-found", Map.of("name", name));
-                    return;
-                }
-                BotProfileData profile = profileOpt.get();
-                if (sender instanceof Player player
-                    && profile.getOwnerUuid() != null
-                    && !profile.getOwnerUuid().equals(player.getUniqueId())
-                    && !sender.hasPermission("fastfakeplayer.manage.others")
-                    && !sender.hasPermission("fastfakeplayer.admin")) {
-                    messages.send(sender, "error.not-owner", Map.of(
-                        "name", profile.getName(),
-                        "owner", profile.getOwnerName() == null ? "Console" : profile.getOwnerName()
-                    ));
-                    return;
-                }
-                FakePlayerInstance spawned = botManager.spawnFromProfile(profile);
-                if (spawned == null) {
-                    messages.send(sender, "error.spawn-failed", Map.of(
-                        "name", profile.getName(),
-                        "reason", "World missing or name already online"
-                    ));
-                    return;
-                }
-                messages.send(sender, "info.loaded", Map.of("name", spawned.getName()));
+                botManager.loadSavedProfileAsync(name).thenAccept(profileOpt -> {
+                    if (!plugin.isEnabled()) {
+                        return;
+                    }
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (!plugin.isEnabled()) {
+                            return;
+                        }
+                        if (sender instanceof Player p && !p.isOnline()) {
+                            return;
+                        }
+                        if (profileOpt.isEmpty()) {
+                            messages.send(sender, "error.saved-bot-not-found", Map.of("name", name));
+                            return;
+                        }
+                        BotProfileData profile = profileOpt.get();
+                        boolean canLoadOthers = sender.hasPermission("fastfakeplayer.manage.others")
+                            || sender.hasPermission("fastfakeplayer.admin");
+                        if (sender instanceof Player player && !canLoadOthers) {
+                            if (profile.getOwnerUuid() == null || !profile.getOwnerUuid().equals(player.getUniqueId())) {
+                                messages.send(sender, "error.not-owner", Map.of(
+                                    "name", profile.getName(),
+                                    "owner", profile.getOwnerName() == null ? "Console" : profile.getOwnerName()
+                                ));
+                                return;
+                            }
+                        }
+                        if (!botManager.canSpawnMore(sender)) {
+                            return;
+                        }
+                        FakePlayerInstance spawned = botManager.spawnFromProfile(profile);
+                        if (spawned == null) {
+                            messages.send(sender, "error.spawn-failed", Map.of(
+                                "name", profile.getName(),
+                                "reason", "World missing or name already online"
+                            ));
+                            return;
+                        }
+                        messages.send(sender, "info.loaded", Map.of("name", spawned.getName()));
+                    });
+                });
             });
     }
 

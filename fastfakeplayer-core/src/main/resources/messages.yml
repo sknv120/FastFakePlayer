@@ -24,6 +24,9 @@ error:
   restock-disabled: '<red>服务器未启用附近容器自动补货系统，或该假人已关闭 <yellow>container_restock</yellow>。</red>'
   restock-empty: '<red>假人 <yellow><name></yellow> 的补货清单为空，请先在箱子菜单中选好要补货的物品。</red>'
   restock-no-container: '<red>假人 <yellow><name></yellow> 附近未找到包含所需补货物品的容器。</red>'
+  restock-busy: '<red>假人 <yellow><name></yellow> 当前正在执行进食或补货任务，请稍后再试。</red>'
+  invsee-locked: '<red>假人 <yellow><name></yellow> 的背包正由 <gold><viewer></gold> 编辑中，请稍后再试。</red>'
+  different-world: '<red>目标与假人 <yellow><name></yellow> 不在同一个世界，无法执行该操作。</red>'
 
 info:
   spawned: '<green>已生成假人 <aqua><name></aqua>（位置: <gray><world> <x>, <y>, <z></gray>）。</green>'
@@ -44,6 +47,7 @@ info:
   dismounted: '<yellow>假人 <aqua><name></aqua> 已下车。</yellow>'
   config-updated: '<green>已更新假人 <aqua><name></aqua> 配置 <yellow><key></yellow> = <gold><value></gold>。</green>'
   saved-one: '<green>已保存假人 <aqua><name></aqua> 的当前状态、背包、补货清单与巡逻点。</green>'
+  saved-template: '<green>已保存假人 <aqua><name></aqua> 的配置模板（非常驻假人不含背包物品，以防重复刷物）。</green>'
   saved-all: '<green>已保存 <gold><count></gold> 个在线假人。</green>'
   reloaded: '<green>已重载配置文件与消息文件（当前存储后端: <yellow><storage></yellow>）。</green>'
   list-header: '<aqua>--- 在线假人列表 (<gold><count></gold>) ---</aqua>'

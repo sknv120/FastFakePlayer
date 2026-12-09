@@ -18,47 +18,64 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class AutoEatService {
-    private static final Set<Material> UNSAFE_FOODS = Set.of(
+    private static final int MAX_CONSECUTIVE_EATS = 5;
+
+    private static final Set<Material> EXCLUDED_FOODS = Set.of(
         Material.ROTTEN_FLESH,
         Material.SPIDER_EYE,
         Material.POISONOUS_POTATO,
         Material.PUFFERFISH,
         Material.CHICKEN,
         Material.CHORUS_FRUIT,
-        Material.SUSPICIOUS_STEW
+        Material.SUSPICIOUS_STEW,
+        Material.GOLDEN_APPLE,
+        Material.ENCHANTED_GOLDEN_APPLE
     );
 
     private static final Map<Material, Integer> FOOD_PRIORITY = Map.ofEntries(
-        Map.entry(Material.ENCHANTED_GOLDEN_APPLE, 100),
-        Map.entry(Material.GOLDEN_APPLE, 95),
-        Map.entry(Material.GOLDEN_CARROT, 90),
-        Map.entry(Material.COOKED_BEEF, 85),
-        Map.entry(Material.COOKED_PORKCHOP, 85),
-        Map.entry(Material.COOKED_MUTTON, 80),
-        Map.entry(Material.COOKED_SALMON, 78),
-        Map.entry(Material.COOKED_CHICKEN, 75),
-        Map.entry(Material.COOKED_RABBIT, 72),
-        Map.entry(Material.BAKED_POTATO, 70),
-        Map.entry(Material.BREAD, 68),
-        Map.entry(Material.COOKED_COD, 65),
-        Map.entry(Material.PUMPKIN_PIE, 62),
+        Map.entry(Material.GOLDEN_CARROT, 95),
+        Map.entry(Material.COOKED_BEEF, 90),
+        Map.entry(Material.COOKED_PORKCHOP, 90),
+        Map.entry(Material.COOKED_MUTTON, 85),
+        Map.entry(Material.COOKED_SALMON, 82),
+        Map.entry(Material.COOKED_CHICKEN, 78),
+        Map.entry(Material.COOKED_RABBIT, 75),
+        Map.entry(Material.BAKED_POTATO, 72),
+        Map.entry(Material.BREAD, 70),
+        Map.entry(Material.COOKED_COD, 68),
+        Map.entry(Material.PUMPKIN_PIE, 64),
         Map.entry(Material.APPLE, 55),
         Map.entry(Material.CARROT, 52),
         Map.entry(Material.MELON_SLICE, 45),
         Map.entry(Material.SWEET_BERRIES, 40),
         Map.entry(Material.GLOW_BERRIES, 40),
         Map.entry(Material.COOKIE, 38),
-        Map.entry(Material.DRIED_KELP, 35)
+        Map.entry(Material.DRIED_KELP, 35),
+        // Raw meats / raw fish strictly lowest priority so bots prefer cooked/plant food first.
+        Map.entry(Material.BEEF, 5),
+        Map.entry(Material.PORKCHOP, 5),
+        Map.entry(Material.MUTTON, 5),
+        Map.entry(Material.RABBIT, 5),
+        Map.entry(Material.COD, 5),
+        Map.entry(Material.SALMON, 5),
+        Map.entry(Material.TROPICAL_FISH, 5)
     );
+
+    private static final Attribute MAX_HEALTH_ATTRIBUTE = resolveMaxHealthAttribute();
 
     private final PluginConfig config;
     private final NavigationService navigationService;
     private final Map<UUID, EatSession> activeSessions = new ConcurrentHashMap<>();
+    private InventoryGuiManager guiManager;
     private long tickCounter;
 
     public AutoEatService(PluginConfig config, NavigationService navigationService) {
         this.config = config;
         this.navigationService = navigationService;
+    }
+
+    public void setGuiManager(InventoryGuiManager guiManager) {
+        this.guiManager = guiManager;
     }
 
     public boolean isEating(UUID botUuid) {
@@ -94,29 +111,49 @@ public final class AutoEatService {
         } else {
             ItemStack oldHeld = inv.getItem(previousHeldSlot);
             ItemStack foodStack = inv.getItem(foodSlot);
-            inv.setItem(previousHeldSlot, foodStack);
-            inv.setItem(foodSlot, oldHeld);
+            inv.setItem(previousHeldSlot, foodStack == null ? null : foodStack.clone());
+            inv.setItem(foodSlot, oldHeld == null ? null : oldHeld.clone());
             swappedFromSlot = foodSlot;
         }
 
-        boolean wasPausedBefore = bot.isActionsPaused();
-        bot.setActionsPaused(true);
+        bot.addPauseReason(FakePlayerInstance.PauseReason.EATING);
         bot.setCurrentTaskLabel("进食中");
         boolean started = bot.getBridge().useMainHandItem();
         if (!started && !bot.getBridge().isUsingItem()) {
             restoreInventorySlot(bot, previousHeldSlot, swappedFromSlot);
-            if (!wasPausedBefore) {
-                bot.setActionsPaused(false);
-            }
+            bot.removePauseReason(FakePlayerInstance.PauseReason.EATING);
             bot.setCurrentTaskLabel("");
             return false;
         }
 
+        if (guiManager != null) {
+            guiManager.notifyExternalInventoryChange(bot.getUniqueId());
+        }
         activeSessions.put(
             bot.getUniqueId(),
-            new EatSession(previousHeldSlot, swappedFromSlot, wasPausedBefore, tickCounter)
+            new EatSession(previousHeldSlot, swappedFromSlot, tickCounter)
         );
         return true;
+    }
+
+    public void cancelAndRestore(FakePlayerInstance bot) {
+        if (bot == null) {
+            return;
+        }
+        EatSession session = activeSessions.remove(bot.getUniqueId());
+        if (session == null) {
+            return;
+        }
+        try {
+            bot.getBridge().stopUsingItem();
+            restoreInventorySlot(bot, session.previousHeldSlot, session.swappedFromSlot);
+        } catch (Throwable ignored) {
+        }
+        bot.removePauseReason(FakePlayerInstance.PauseReason.EATING);
+        bot.setCurrentTaskLabel("");
+        if (guiManager != null) {
+            guiManager.notifyExternalInventoryChange(bot.getUniqueId());
+        }
     }
 
     public void tick(Collection<FakePlayerInstance> bots) {
@@ -155,8 +192,12 @@ public final class AutoEatService {
         }
 
         if (!bot.getBridge().isUsingItem()) {
-            if (elapsed >= 3 && needsFood(player) && hasSafeFoodInMainHand(player.getInventory())) {
+            if (elapsed >= 3
+                && session.eatenCount < MAX_CONSECUTIVE_EATS
+                && needsFood(player)
+                && hasSafeFoodInMainHand(player.getInventory())) {
                 if (bot.getBridge().useMainHandItem()) {
+                    session.eatenCount++;
                     session.startTick = tickCounter;
                     return;
                 }
@@ -171,10 +212,11 @@ public final class AutoEatService {
         activeSessions.remove(bot.getUniqueId());
         bot.getBridge().stopUsingItem();
         restoreInventorySlot(bot, session.previousHeldSlot, session.swappedFromSlot);
-        if (!session.wasPausedBefore) {
-            bot.setActionsPaused(false);
-        }
+        bot.removePauseReason(FakePlayerInstance.PauseReason.EATING);
         bot.setCurrentTaskLabel("");
+        if (guiManager != null) {
+            guiManager.notifyExternalInventoryChange(bot.getUniqueId());
+        }
     }
 
     private void restoreInventorySlot(FakePlayerInstance bot, int previousHeldSlot, int swappedFromSlot) {
@@ -186,13 +228,11 @@ public final class AutoEatService {
         if (swappedFromSlot >= 9 && swappedFromSlot < 36) {
             ItemStack currentHeld = inv.getItem(previousHeldSlot);
             ItemStack stashed = inv.getItem(swappedFromSlot);
-            inv.setItem(previousHeldSlot, stashed);
-            inv.setItem(swappedFromSlot, currentHeld);
+            inv.setItem(previousHeldSlot, stashed == null ? null : stashed.clone());
+            inv.setItem(swappedFromSlot, currentHeld == null ? null : currentHeld.clone());
         }
         bot.getBridge().setHeldSlot(previousHeldSlot);
     }
-
-    private static final Attribute MAX_HEALTH_ATTRIBUTE = resolveMaxHealthAttribute();
 
     private static Attribute resolveMaxHealthAttribute() {
         Attribute modern = Registry.ATTRIBUTE.get(NamespacedKey.minecraft("max_health"));
@@ -234,7 +274,7 @@ public final class AutoEatService {
             if (!isSafeEdible(mat)) {
                 continue;
             }
-            int score = FOOD_PRIORITY.getOrDefault(mat, 50);
+            int score = FOOD_PRIORITY.getOrDefault(mat, 20);
             if (score > bestScore) {
                 bestScore = score;
                 bestSlot = slot;
@@ -244,7 +284,7 @@ public final class AutoEatService {
     }
 
     private static boolean isSafeEdible(Material mat) {
-        return mat.isEdible() && !UNSAFE_FOODS.contains(mat);
+        return mat.isEdible() && !EXCLUDED_FOODS.contains(mat);
     }
 
     public void removeBot(UUID botUuid) {
@@ -254,13 +294,12 @@ public final class AutoEatService {
     private static final class EatSession {
         final int previousHeldSlot;
         final int swappedFromSlot;
-        final boolean wasPausedBefore;
         long startTick;
+        int eatenCount = 1;
 
-        EatSession(int previousHeldSlot, int swappedFromSlot, boolean wasPausedBefore, long startTick) {
+        EatSession(int previousHeldSlot, int swappedFromSlot, long startTick) {
             this.previousHeldSlot = previousHeldSlot;
             this.swappedFromSlot = swappedFromSlot;
-            this.wasPausedBefore = wasPausedBefore;
             this.startTick = startTick;
         }
     }

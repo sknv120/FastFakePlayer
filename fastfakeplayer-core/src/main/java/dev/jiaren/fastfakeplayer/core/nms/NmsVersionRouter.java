@@ -17,7 +17,7 @@ public final class NmsVersionRouter {
         if (adapterClassName == null) {
             throw new UnsupportedOperationException(
                 "Unsupported Minecraft version: " + mcVersion
-                    + ". FastFakePlayer supports Paper 1.21.x (primary targets: 1.21.1, 1.21.4, 1.21.8, 1.21.11)."
+                    + ". FastFakePlayer supports Paper 1.21 / 1.21.1, 1.21.4, 1.21.6-1.21.8, and 1.21.9-1.21.11."
             );
         }
 
@@ -38,18 +38,14 @@ public final class NmsVersionRouter {
         return switch (mcVersion) {
             case "1.21", "1.21.1" -> BASE_PACKAGE + "v1_21_1.NmsAdapterV1_21_1";
             case "1.21.4" -> BASE_PACKAGE + "v1_21_4.NmsAdapterV1_21_4";
-            case "1.21.2", "1.21.3" -> {
-                logger.warning("Minecraft " + mcVersion + " is using fallback adapter v1_21_4.");
-                yield BASE_PACKAGE + "v1_21_4.NmsAdapterV1_21_4";
-            }
             case "1.21.8" -> BASE_PACKAGE + "v1_21_8.NmsAdapterV1_21_8";
-            case "1.21.5", "1.21.6", "1.21.7" -> {
-                logger.warning("Minecraft " + mcVersion + " is using fallback adapter v1_21_8.");
+            case "1.21.6", "1.21.7" -> {
+                logger.warning("Minecraft " + mcVersion + " is using compatible adapter v1_21_8.");
                 yield BASE_PACKAGE + "v1_21_8.NmsAdapterV1_21_8";
             }
             case "1.21.11" -> BASE_PACKAGE + "v1_21_11.NmsAdapterV1_21_11";
             case "1.21.9", "1.21.10" -> {
-                logger.warning("Minecraft " + mcVersion + " is using fallback adapter v1_21_11.");
+                logger.warning("Minecraft " + mcVersion + " is using compatible adapter v1_21_11.");
                 yield BASE_PACKAGE + "v1_21_11.NmsAdapterV1_21_11";
             }
             default -> null;

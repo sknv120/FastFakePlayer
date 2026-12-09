@@ -36,7 +36,8 @@ public final class NmsAdapterV1_21_8 implements NmsBotAdapter {
 
         PlayerProfile paperProfile = Bukkit.createProfile(uuid, name);
         if (skin != null && skin.isValid()) {
-            paperProfile.setProperty(new ProfileProperty("textures", skin.textureValue(), skin.textureSignature()));
+            String sig = (skin.textureSignature() == null || skin.textureSignature().isBlank()) ? null : skin.textureSignature();
+            paperProfile.setProperty(new ProfileProperty("textures", skin.textureValue(), sig));
         }
         GameProfile gameProfile = CraftPlayerProfile.asAuthlibCopy(paperProfile);
 

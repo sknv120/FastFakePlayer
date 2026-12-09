@@ -6,7 +6,6 @@ import dev.jiaren.fastfakeplayer.api.BotActionType;
 import dev.jiaren.fastfakeplayer.api.NmsBotBridge;
 import dev.jiaren.fastfakeplayer.api.event.FakePlayerActionEvent;
 import org.bukkit.Bukkit;
-import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
@@ -18,6 +17,7 @@ public final class ActionEngine {
     private final AutoReplenishService autoReplenishService;
     private AutoEatService autoEatService;
     private AutoFishService autoFishService;
+    private InventoryGuiManager guiManager;
     private long currentTick;
 
     public ActionEngine(AutoReplenishService autoReplenishService) {
@@ -27,6 +27,11 @@ public final class ActionEngine {
     public void bindServices(AutoEatService autoEatService, AutoFishService autoFishService) {
         this.autoEatService = autoEatService;
         this.autoFishService = autoFishService;
+    }
+
+    public void setGuiManager(InventoryGuiManager guiManager) {
+        this.guiManager = guiManager;
+        this.autoReplenishService.setGuiManager(guiManager);
     }
 
     public void setAction(FakePlayerInstance instance, BotActionType type, BotActionMode mode, int intervalTicks) {
@@ -51,7 +56,7 @@ public final class ActionEngine {
                 autoEatService.tryStartEating(instance, true);
                 return;
             }
-            executeOnce(instance, type);
+            executeActionTick(instance, type, BotActionMode.ONCE);
             return;
         }
 
@@ -105,7 +110,7 @@ public final class ActionEngine {
                     continue;
                 }
 
-                executeActionTick(instance, state.getType());
+                executeActionTick(instance, state.getType(), state.getMode());
                 if (state.getMode() == BotActionMode.ONCE) {
                     it.remove();
                 } else {
@@ -116,11 +121,7 @@ public final class ActionEngine {
         }
     }
 
-    private void executeOnce(FakePlayerInstance instance, BotActionType type) {
-        executeActionTick(instance, type);
-    }
-
-    private void executeActionTick(FakePlayerInstance instance, BotActionType type) {
+    private void executeActionTick(FakePlayerInstance instance, BotActionType type, BotActionMode mode) {
         NmsBotBridge bridge = instance.getBridge();
         Player bukkit = instance.getBukkitPlayer();
         if (bukkit == null || bukkit.isDead()) {
@@ -128,12 +129,12 @@ public final class ActionEngine {
         }
 
         PlayerInventory inv = bukkit.getInventory();
-        Material prevMain = inv.getItemInMainHand().getType();
-        Material prevOff = inv.getItemInOffHand().getType();
+        ItemStack prevMain = inv.getItemInMainHand().getType().isAir() ? null : inv.getItemInMainHand().clone();
+        ItemStack prevOff = inv.getItemInOffHand().getType().isAir() ? null : inv.getItemInOffHand().clone();
 
         switch (type) {
             case ATTACK -> {
-                bridge.attack();
+                bridge.attack(mode == BotActionMode.CONTINUOUS);
                 autoReplenishService.replenishIfNeeded(instance, prevMain, prevOff);
             }
             case USE -> {
@@ -148,23 +149,37 @@ public final class ActionEngine {
             case SNEAK -> bridge.setSneaking(true);
             case SPRINT -> bridge.setSprinting(true);
             case DROP -> {
-                bridge.dropItem(false);
+                if (bridge.dropItem(false)) {
+                    notifyInvChange(instance);
+                }
                 autoReplenishService.replenishIfNeeded(instance, prevMain, prevOff);
             }
             case DROP_STACK -> {
-                bridge.dropItem(true);
+                if (bridge.dropItem(true)) {
+                    notifyInvChange(instance);
+                }
                 autoReplenishService.replenishIfNeeded(instance, prevMain, prevOff);
             }
-            case DROP_ALL -> dropAllItems(bukkit);
-            case SWAP_HANDS -> bridge.swapHands();
+            case DROP_ALL -> {
+                dropAllItems(bukkit);
+                notifyInvChange(instance);
+            }
+            case SWAP_HANDS -> {
+                bridge.swapHands();
+                notifyInvChange(instance);
+            }
             case EAT -> {
                 if (autoEatService != null) {
                     autoEatService.tryStartEating(instance, false);
                 }
             }
-            case FISH -> {
-                bridge.useMainHandItem();
-            }
+            case FISH -> bridge.useMainHandItem();
+        }
+    }
+
+    private void notifyInvChange(FakePlayerInstance instance) {
+        if (guiManager != null) {
+            guiManager.notifyExternalInventoryChange(instance.getUniqueId());
         }
     }
 
@@ -174,13 +189,13 @@ public final class ActionEngine {
             ItemStack stack = inv.getItem(i);
             if (stack != null && !stack.getType().isAir()) {
                 inv.setItem(i, null);
-                bukkit.getWorld().dropItemNaturally(bukkit.getEyeLocation(), stack);
+                bukkit.getWorld().dropItemNaturally(bukkit.getEyeLocation(), stack.clone());
             }
         }
         ItemStack off = inv.getItemInOffHand();
         if (!off.getType().isAir()) {
             inv.setItemInOffHand(null);
-            bukkit.getWorld().dropItemNaturally(bukkit.getEyeLocation(), off);
+            bukkit.getWorld().dropItemNaturally(bukkit.getEyeLocation(), off.clone());
         }
     }
 
@@ -190,7 +205,13 @@ public final class ActionEngine {
             case MINE -> bridge.stopMining();
             case SNEAK -> bridge.setSneaking(false);
             case SPRINT -> bridge.setSprinting(false);
-            case EAT -> bridge.stopUsingItem();
+            case EAT -> {
+                if (autoEatService != null) {
+                    autoEatService.cancelAndRestore(instance);
+                } else {
+                    bridge.stopUsingItem();
+                }
+            }
             case FISH -> {
                 if (autoFishService != null) {
                     autoFishService.stopFishing(instance);

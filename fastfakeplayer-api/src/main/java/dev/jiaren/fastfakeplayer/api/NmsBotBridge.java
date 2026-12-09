@@ -14,6 +14,12 @@ public interface NmsBotBridge {
 
     boolean isConnected();
 
+    void setInteractionReach(double reach);
+
+    void resetFreshPlayerState();
+
+    boolean respawn();
+
     void tick();
 
     void setMoveInput(float forward, float strafe);
@@ -27,6 +33,8 @@ public interface NmsBotBridge {
     void jump();
 
     boolean attack();
+
+    boolean attack(boolean respectCooldown);
 
     boolean useItemOrInteract();
 

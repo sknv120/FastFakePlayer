@@ -64,7 +64,7 @@ public final class FakePlayerListener implements Listener {
             return;
         }
         FakePlayerInstance bot = botManager.getBotByUuid(event.getRightClicked().getUniqueId());
-        if (bot == null) {
+        if (bot == null || !bot.isOnline() || bot.getBukkitPlayer().isDead()) {
             return;
         }
         Player clicker = event.getPlayer();
@@ -103,21 +103,30 @@ public final class FakePlayerListener implements Listener {
         botManager.handleOwnerQuit(player.getUniqueId());
     }
 
-    @EventHandler(priority = EventPriority.HIGH)
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onBotDeath(PlayerDeathEvent event) {
         FakePlayerInstance bot = botManager.getBotByUuid(event.getPlayer().getUniqueId());
         if (bot == null) {
             return;
         }
+
+        // Immediately close any open invsee sessions so stale GUI snapshots cannot resurrect dropped items.
+        guiManager.closeAllForBot(bot.getUniqueId());
+        if (!event.getKeepInventory()) {
+            botManager.clearStoredInventoryAsync(bot.getKey());
+        }
+
         if (config.getDeathPolicy() == PluginConfig.DeathPolicy.REMOVE) {
             Bukkit.getScheduler().runTask(plugin, () ->
                 botManager.removeBot(bot, "Fake player died", false)
             );
         } else {
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                if (bot.isOnline()) {
-                    bot.getBukkitPlayer().spigot().respawn();
-                    bot.applySettingsToEntity();
+                if (plugin.isEnabled() && bot.isOnline()) {
+                    if (bot.getBridge().respawn()) {
+                        bot.applySettingsToEntity();
+                        guiManager.notifyExternalInventoryChange(bot.getUniqueId());
+                    }
                 }
             }, 2L);
         }
@@ -136,9 +145,18 @@ public final class FakePlayerListener implements Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPickupItem(EntityPickupItemEvent event) {
         FakePlayerInstance bot = botManager.getBotByUuid(event.getEntity().getUniqueId());
-        if (bot != null && !bot.getSettings().isPickupItems()) {
-            event.setCancelled(true);
+        if (bot == null) {
+            return;
         }
+        if (!bot.getSettings().isPickupItems()) {
+            event.setCancelled(true);
+            return;
+        }
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (plugin.isEnabled() && bot.isOnline()) {
+                guiManager.notifyExternalInventoryChange(bot.getUniqueId());
+            }
+        });
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)

@@ -13,14 +13,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 public final class JsonBotStorage implements BotStorage {
     private final Path directory;
+    private final Logger logger;
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
 
-    public JsonBotStorage(Path directory) {
+    public JsonBotStorage(Path directory, Logger logger) {
         this.directory = directory;
+        this.logger = logger;
     }
 
     @Override
@@ -105,6 +109,9 @@ public final class JsonBotStorage implements BotStorage {
             }
             return data;
         } catch (Exception e) {
+            if (logger != null) {
+                logger.log(Level.WARNING, "Failed to read JSON bot profile: " + file.getFileName(), e);
+            }
             return null;
         }
     }

@@ -1,15 +1,24 @@
 package dev.jiaren.fastfakeplayer.core.restock;
 
 import dev.jiaren.fastfakeplayer.core.bot.FakePlayerInstance;
+import dev.jiaren.fastfakeplayer.core.bot.InventoryGuiManager;
 import dev.jiaren.fastfakeplayer.core.config.PluginConfig;
 import dev.jiaren.fastfakeplayer.core.nav.NavigationService;
+import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Tag;
 import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Container;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
@@ -17,6 +26,8 @@ import org.bukkit.inventory.PlayerInventory;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,14 +36,26 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class ContainerRestockService {
+    private static final Set<Material> RAW_FISH_LOOT = EnumSet.of(
+        Material.COD,
+        Material.SALMON,
+        Material.TROPICAL_FISH,
+        Material.PUFFERFISH
+    );
+
     private final PluginConfig config;
     private final NavigationService navigationService;
     private final Map<UUID, Long> cooldownUntilTick = new ConcurrentHashMap<>();
+    private InventoryGuiManager guiManager;
     private long currentTick;
 
     public ContainerRestockService(PluginConfig config, NavigationService navigationService) {
         this.config = config;
         this.navigationService = navigationService;
+    }
+
+    public void setGuiManager(InventoryGuiManager guiManager) {
+        this.guiManager = guiManager;
     }
 
     public void tick(Collection<FakePlayerInstance> bots) {
@@ -74,6 +97,9 @@ public final class ContainerRestockService {
         if (bot.getRestockTargets().isEmpty()) {
             return -3;
         }
+        if (navigationService.isBusyWithLogistics(bot.getUniqueId()) || bot.isActionsPaused()) {
+            return -4;
+        }
         Map<Material, Integer> deficits = computeDeficits(bot, true);
         if (deficits.isEmpty()) {
             return 0;
@@ -104,15 +130,23 @@ public final class ContainerRestockService {
         if (navigationService.isBusyWithLogistics(bot.getUniqueId()) || bot.isActionsPaused()) {
             return false;
         }
+        long cd = cooldownUntilTick.getOrDefault(bot.getUniqueId(), 0L);
+        if (currentTick < cd) {
+            return false;
+        }
         Player player = bot.getBukkitPlayer();
         if (player == null) {
+            return false;
+        }
+        if (!hasDepositableLoot(bot, protectedMaterials)) {
+            cooldownUntilTick.put(bot.getUniqueId(), currentTick + 80L);
             return false;
         }
 
         List<Container> containers = findNearbyContainers(player.getLocation(), searchRadius);
         Container targetContainer = null;
         for (Container container : containers) {
-            if (hasAnyFreeSlot(container.getInventory())) {
+            if (hasAnyFreeSlot(container.getInventory()) && canAccessContainer(bot, container.getBlock())) {
                 targetContainer = container;
                 break;
             }
@@ -125,14 +159,14 @@ public final class ContainerRestockService {
         final Location containerLoc = targetContainer.getLocation().add(0.5, 0.5, 0.5);
         if (!config.isRestockWalkToContainer()) {
             depositLootIntoContainer(bot, targetContainer, protectedMaterials);
-            cooldownUntilTick.put(bot.getUniqueId(), currentTick + 40L);
+            cooldownUntilTick.put(bot.getUniqueId(), currentTick + 60L);
             return true;
         }
 
         Location origin = player.getLocation().clone();
         float originYaw = origin.getYaw();
         float originPitch = origin.getPitch();
-        bot.setActionsPaused(true);
+        bot.addPauseReason(FakePlayerInstance.PauseReason.STORING);
 
         int steps = navigationService.navigateTo(
             bot,
@@ -140,21 +174,31 @@ public final class ContainerRestockService {
             2.8,
             NavigationService.NavKind.STORE_TO_CONTAINER,
             () -> {
-                BlockState state = containerLoc.getBlock().getState();
-                if (state instanceof Container liveContainer) {
-                    faceLocation(bot, containerLoc);
-                    depositLootIntoContainer(bot, liveContainer, protectedMaterials);
+                Block block = containerLoc.getBlock();
+                if (isAllowedContainerType(block.getType()) && canAccessContainer(bot, block)) {
+                    BlockState state = block.getState(false);
+                    if (state instanceof Container liveContainer) {
+                        faceLocation(bot, containerLoc);
+                        depositLootIntoContainer(bot, liveContainer, protectedMaterials);
+                    }
                 }
-                returnToWorkOrigin(bot, origin, originYaw, originPitch, NavigationService.NavKind.STORE_RETURN);
+                returnToWorkOrigin(
+                    bot,
+                    origin,
+                    originYaw,
+                    originPitch,
+                    NavigationService.NavKind.STORE_RETURN,
+                    FakePlayerInstance.PauseReason.STORING
+                );
             },
             () -> {
-                bot.setActionsPaused(false);
+                bot.removePauseReason(FakePlayerInstance.PauseReason.STORING);
                 cooldownUntilTick.put(bot.getUniqueId(), currentTick + 100L);
             }
         );
 
         if (steps < 0) {
-            bot.setActionsPaused(false);
+            bot.removePauseReason(FakePlayerInstance.PauseReason.STORING);
             cooldownUntilTick.put(bot.getUniqueId(), currentTick + 100L);
             return false;
         }
@@ -169,7 +213,8 @@ public final class ContainerRestockService {
         List<Container> containers = findNearbyContainers(player.getLocation(), config.getRestockSearchRadius());
         Container chosen = null;
         for (Container container : containers) {
-            if (containerContainsAny(container.getInventory(), deficits.keySet())) {
+            if (containerContainsAny(container.getInventory(), deficits.keySet())
+                && canAccessContainer(bot, container.getBlock())) {
                 chosen = container;
                 break;
             }
@@ -189,7 +234,7 @@ public final class ContainerRestockService {
         Location origin = player.getLocation().clone();
         float originYaw = origin.getYaw();
         float originPitch = origin.getPitch();
-        bot.setActionsPaused(true);
+        bot.addPauseReason(FakePlayerInstance.PauseReason.RESTOCKING);
 
         int steps = navigationService.navigateTo(
             bot,
@@ -197,21 +242,31 @@ public final class ContainerRestockService {
             2.8,
             NavigationService.NavKind.RESTOCK_TO_CONTAINER,
             () -> {
-                BlockState state = containerLoc.getBlock().getState();
-                if (state instanceof Container liveContainer) {
-                    faceLocation(bot, containerLoc);
-                    pullFromContainer(bot, liveContainer, deficits);
+                Block block = containerLoc.getBlock();
+                if (isAllowedContainerType(block.getType()) && canAccessContainer(bot, block)) {
+                    BlockState state = block.getState(false);
+                    if (state instanceof Container liveContainer) {
+                        faceLocation(bot, containerLoc);
+                        pullFromContainer(bot, liveContainer, deficits);
+                    }
                 }
-                returnToWorkOrigin(bot, origin, originYaw, originPitch, NavigationService.NavKind.RESTOCK_RETURN);
+                returnToWorkOrigin(
+                    bot,
+                    origin,
+                    originYaw,
+                    originPitch,
+                    NavigationService.NavKind.RESTOCK_RETURN,
+                    FakePlayerInstance.PauseReason.RESTOCKING
+                );
             },
             () -> {
-                bot.setActionsPaused(false);
+                bot.removePauseReason(FakePlayerInstance.PauseReason.RESTOCKING);
                 cooldownUntilTick.put(bot.getUniqueId(), currentTick + 100L);
             }
         );
 
         if (steps < 0) {
-            bot.setActionsPaused(false);
+            bot.removePauseReason(FakePlayerInstance.PauseReason.RESTOCKING);
             cooldownUntilTick.put(bot.getUniqueId(), currentTick + 100L);
             return -1;
         }
@@ -223,7 +278,8 @@ public final class ContainerRestockService {
         Location origin,
         float originYaw,
         float originPitch,
-        NavigationService.NavKind returnKind
+        NavigationService.NavKind returnKind,
+        FakePlayerInstance.PauseReason pauseReason
     ) {
         int backSteps = navigationService.navigateTo(
             bot,
@@ -232,18 +288,17 @@ public final class ContainerRestockService {
             returnKind,
             () -> {
                 bot.getBridge().setRotation(originYaw, originPitch);
-                bot.setActionsPaused(false);
+                bot.removePauseReason(pauseReason);
                 cooldownUntilTick.put(bot.getUniqueId(), currentTick + 40L);
             },
             () -> {
-                bot.getBridge().setRotation(originYaw, originPitch);
-                bot.setActionsPaused(false);
+                bot.removePauseReason(pauseReason);
                 cooldownUntilTick.put(bot.getUniqueId(), currentTick + 80L);
             }
         );
         if (backSteps < 0) {
             bot.getBridge().setRotation(originYaw, originPitch);
-            bot.setActionsPaused(false);
+            bot.removePauseReason(pauseReason);
             cooldownUntilTick.put(bot.getUniqueId(), currentTick + 60L);
         }
     }
@@ -307,8 +362,9 @@ public final class ContainerRestockService {
                     if (leftInSource <= 0) {
                         source.setItem(slot, null);
                     } else {
-                        stack.setAmount(leftInSource);
-                        source.setItem(slot, stack);
+                        ItemStack updated = stack.clone();
+                        updated.setAmount(leftInSource);
+                        source.setItem(slot, updated);
                     }
                     remaining -= actuallyMoved;
                     totalPulled += actuallyMoved;
@@ -324,11 +380,16 @@ public final class ContainerRestockService {
                 int foundSlot = findSlot(botInv, mat);
                 if (foundSlot >= 0) {
                     ItemStack found = botInv.getItem(foundSlot);
-                    botInv.setItem(foundSlot, null);
-                    botInv.setItemInMainHand(found);
+                    if (found != null) {
+                        botInv.setItem(foundSlot, null);
+                        botInv.setItemInMainHand(found.clone());
+                    }
                     break;
                 }
             }
+        }
+        if (totalPulled > 0 && guiManager != null) {
+            guiManager.notifyExternalInventoryChange(bot.getUniqueId());
         }
         return totalPulled;
     }
@@ -352,14 +413,7 @@ public final class ContainerRestockService {
                 continue;
             }
             ItemStack item = botInv.getItem(slot);
-            if (item == null || item.getType().isAir()) {
-                continue;
-            }
-            Material mat = item.getType();
-            if (protectedMaterials.contains(mat)
-                || bot.getRestockTargets().containsKey(mat)
-                || mat == Material.FISHING_ROD
-                || mat.isEdible()) {
+            if (!isDepositableItem(bot, item, protectedMaterials)) {
                 continue;
             }
 
@@ -372,11 +426,85 @@ public final class ContainerRestockService {
                 int moved = item.getAmount() - leftover.getAmount();
                 if (moved > 0) {
                     totalStored += moved;
-                    botInv.setItem(slot, leftover);
+                    botInv.setItem(slot, leftover.clone());
                 }
             }
         }
+        if (totalStored > 0 && guiManager != null) {
+            guiManager.notifyExternalInventoryChange(bot.getUniqueId());
+        }
         return totalStored;
+    }
+
+    private boolean hasDepositableLoot(FakePlayerInstance bot, Set<Material> protectedMaterials) {
+        Player player = bot.getBukkitPlayer();
+        if (player == null) {
+            return false;
+        }
+        PlayerInventory botInv = player.getInventory();
+        int heldSlot = botInv.getHeldItemSlot();
+        for (int slot = 0; slot < 36; slot++) {
+            if (slot == heldSlot) {
+                continue;
+            }
+            if (isDepositableItem(bot, botInv.getItem(slot), protectedMaterials)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isDepositableItem(
+        FakePlayerInstance bot,
+        ItemStack item,
+        Set<Material> protectedMaterials
+    ) {
+        if (item == null || item.getType().isAir()) {
+            return false;
+        }
+        Material mat = item.getType();
+        if (protectedMaterials.contains(mat)
+            || bot.getRestockTargets().containsKey(mat)
+            || mat == Material.FISHING_ROD) {
+            return false;
+        }
+        // Keep prepared/cooked foods for auto-eat, but allow depositing raw fish catches.
+        if (mat.isEdible() && !RAW_FISH_LOOT.contains(mat)) {
+            return false;
+        }
+        return true;
+    }
+
+    private boolean canAccessContainer(FakePlayerInstance bot, Block block) {
+        if (!config.isRestockRespectProtectionPlugins()) {
+            return true;
+        }
+        if (block == null || !isAllowedContainerType(block.getType())) {
+            return false;
+        }
+        Player actor = null;
+        if (bot.getOwnerUuid() != null) {
+            Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+            if (owner != null && owner.isOnline() && owner.getWorld().equals(block.getWorld())) {
+                actor = owner;
+            }
+        }
+        if (actor == null) {
+            actor = bot.getBukkitPlayer();
+        }
+        if (actor == null) {
+            return false;
+        }
+        PlayerInteractEvent interactEvent = new PlayerInteractEvent(
+            actor,
+            Action.RIGHT_CLICK_BLOCK,
+            null,
+            block,
+            BlockFace.UP,
+            EquipmentSlot.HAND
+        );
+        Bukkit.getPluginManager().callEvent(interactEvent);
+        return interactEvent.useInteractedBlock() != Event.Result.DENY;
     }
 
     private List<Container> findNearbyContainers(Location center, int radius) {
@@ -391,17 +519,23 @@ public final class ContainerRestockService {
         double maxDistSq = radius * radius;
 
         List<Container> found = new ArrayList<>();
+        Set<Location> seenInventories = new HashSet<>();
+
         for (int cx = minChunkX; cx <= maxChunkX; cx++) {
             for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
                 if (!world.isChunkLoaded(cx, cz)) {
                     continue;
                 }
                 Chunk chunk = world.getChunkAt(cx, cz);
-                for (BlockState tile : chunk.getTileEntities()) {
+                for (BlockState tile : chunk.getTileEntities(block -> isAllowedContainerType(block.getType()), false)) {
                     if (tile instanceof Container container) {
                         double distSq = tile.getLocation().distanceSquared(center);
                         if (distSq <= maxDistSq) {
-                            found.add(container);
+                            Location invKey = container.getInventory().getLocation();
+                            Location dedupKey = invKey != null ? invKey : tile.getLocation();
+                            if (seenInventories.add(dedupKey)) {
+                                found.add(container);
+                            }
                         }
                     }
                 }
@@ -409,6 +543,13 @@ public final class ContainerRestockService {
         }
         found.sort(Comparator.comparingDouble(c -> c.getLocation().distanceSquared(center)));
         return found;
+    }
+
+    private static boolean isAllowedContainerType(Material type) {
+        if (type == Material.CHEST || type == Material.TRAPPED_CHEST || type == Material.BARREL) {
+            return true;
+        }
+        return Tag.SHULKER_BOXES.isTagged(type);
     }
 
     private static boolean containerContainsAny(Inventory inv, Set<Material> materials) {

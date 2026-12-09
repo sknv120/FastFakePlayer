@@ -2,6 +2,7 @@ package dev.jiaren.fastfakeplayer.core.nav;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Tag;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.Openable;
@@ -72,7 +73,8 @@ public final class AStarPathfinder {
         bestG.put(startKey, 0.0);
 
         int expanded = 0;
-        long bestReachedKey = -1L;
+        boolean found = false;
+        long bestReachedKey = 0L;
 
         while (!openSet.isEmpty() && expanded < maxNodes) {
             Node current = openSet.poll();
@@ -81,9 +83,10 @@ public final class AStarPathfinder {
             }
             expanded++;
 
-            double distSq = horizontalAndVerticalDistSq(current.x, current.y, current.z, gx, gy, gz);
+            double distSq = horizontalDistSq(current.x, current.z, gx, gz);
             if (distSq <= arrivalSq && Math.abs(current.y - gy) <= 2) {
                 bestReachedKey = current.key;
+                found = true;
                 break;
             }
 
@@ -93,7 +96,7 @@ public final class AStarPathfinder {
             }
         }
 
-        if (bestReachedKey == -1L) {
+        if (!found) {
             return List.of();
         }
 
@@ -134,16 +137,23 @@ public final class AStarPathfinder {
                 continue;
             }
 
+            int resolvedY = resolveNextY(world, current.x, current.y, current.z, nx, nz);
+            if (resolvedY == Integer.MIN_VALUE) {
+                continue;
+            }
+
             if (diagonal) {
                 if (!isPassableColumn(world, current.x + dir[0], current.y, current.z)
                     || !isPassableColumn(world, current.x, current.y, current.z + dir[1])) {
                     continue;
                 }
-            }
-
-            int resolvedY = resolveNextY(world, current.x, current.y, current.z, nx, nz);
-            if (resolvedY == Integer.MIN_VALUE) {
-                continue;
+                if (resolvedY != current.y) {
+                    int checkY = Math.max(current.y, resolvedY);
+                    if (!isPassableColumn(world, current.x + dir[0], checkY, current.z)
+                        || !isPassableColumn(world, current.x, checkY, current.z + dir[1])) {
+                        continue;
+                    }
+                }
             }
 
             long nKey = pack(nx, resolvedY, nz);
@@ -208,6 +218,16 @@ public final class AStarPathfinder {
         return solidSupport && isPassable(feet) && isPassable(head);
     }
 
+    public static boolean isManuallyOpenable(Block block) {
+        if (block == null || !(block.getBlockData() instanceof Openable)) {
+            return false;
+        }
+        Material type = block.getType();
+        return Tag.WOODEN_DOORS.isTagged(type)
+            || Tag.WOODEN_TRAPDOORS.isTagged(type)
+            || Tag.FENCE_GATES.isTagged(type);
+    }
+
     private static boolean isPassableColumn(World world, int x, int y, int z) {
         Block feet = world.getBlockAt(x, y, z);
         Block head = world.getBlockAt(x, y + 1, z);
@@ -222,7 +242,10 @@ public final class AStarPathfinder {
         if (block.isPassable() || type == Material.WATER) {
             return true;
         }
-        return block.getBlockData() instanceof Openable;
+        if (block.getBlockData() instanceof Openable openable) {
+            return openable.isOpen() || isManuallyOpenable(block);
+        }
+        return false;
     }
 
     private static boolean isHazardous(Material type) {
@@ -240,7 +263,7 @@ public final class AStarPathfinder {
         return Math.sqrt(dx * dx + dz * dz) + dy * 1.25;
     }
 
-    private static double horizontalAndVerticalDistSq(int x, int y, int z, int gx, int gy, int gz) {
+    private static double horizontalDistSq(int x, int z, int gx, int gz) {
         double dx = x - gx;
         double dz = z - gz;
         return dx * dx + dz * dz;

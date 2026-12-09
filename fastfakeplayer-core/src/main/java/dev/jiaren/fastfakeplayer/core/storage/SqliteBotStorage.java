@@ -33,6 +33,7 @@ public final class SqliteBotStorage implements BotStorage {
     private final Path dbPath;
     private final Gson gson = new Gson();
     private Connection connection;
+    private volatile boolean closed;
 
     public SqliteBotStorage(Path dbPath) {
         this.dbPath = dbPath;
@@ -50,8 +51,10 @@ public final class SqliteBotStorage implements BotStorage {
             Files.createDirectories(parent);
         }
         Class.forName("org.sqlite.JDBC");
+        this.closed = false;
         this.connection = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath());
         try (Statement st = connection.createStatement()) {
+            st.execute("PRAGMA busy_timeout=5000;");
             st.execute("PRAGMA journal_mode=WAL;");
             st.execute("PRAGMA synchronous=NORMAL;");
             st.execute("""
@@ -121,8 +124,14 @@ public final class SqliteBotStorage implements BotStorage {
     }
 
     private void ensureConnected() throws SQLException {
+        if (closed) {
+            throw new SQLException("SQLite storage has already been closed");
+        }
         if (connection == null || connection.isClosed()) {
             this.connection = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath());
+            try (Statement st = connection.createStatement()) {
+                st.execute("PRAGMA busy_timeout=5000;");
+            }
         }
     }
 
@@ -275,6 +284,7 @@ public final class SqliteBotStorage implements BotStorage {
 
     @Override
     public synchronized void close() {
+        this.closed = true;
         if (connection != null) {
             try {
                 connection.close();

@@ -35,7 +35,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 
 public final class BotManager {
@@ -57,6 +61,11 @@ public final class BotManager {
     private final Map<String, FakePlayerInstance> botsByKey = new ConcurrentHashMap<>();
     private final Map<UUID, FakePlayerInstance> botsByUuid = new ConcurrentHashMap<>();
     private final Set<String> savedBotNamesCache = ConcurrentHashMap.newKeySet();
+    private final ExecutorService storageExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "FFP-Storage");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private BukkitTask tickTask;
     private BukkitTask autoSaveTask;
@@ -101,7 +110,7 @@ public final class BotManager {
     }
 
     private void refreshSavedNamesCacheAsync() {
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+        submitStorageTask(() -> {
             try {
                 List<BotProfileData> all = storage.loadAll();
                 savedBotNamesCache.clear();
@@ -110,7 +119,8 @@ public final class BotManager {
                         savedBotNamesCache.add(data.getName());
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING, "Failed to refresh saved bot name cache", e);
             }
         });
     }
@@ -129,6 +139,9 @@ public final class BotManager {
 
     private void onTick() {
         tickCounter++;
+        // Flush any GUI edits from the previous tick's packet phase before bot systems mutate inventories.
+        guiManager.flushAllPendingSyncs();
+
         long now = System.currentTimeMillis();
         List<FakePlayerInstance> snapshot = new ArrayList<>(botsByKey.values());
         List<FakePlayerInstance> expired = null;
@@ -185,10 +198,25 @@ public final class BotManager {
         if (rawName == null || rawName.isBlank()) {
             return false;
         }
-        if (fullName.length() > 16 || fullName.isEmpty()) {
+        if (fullName == null || fullName.isEmpty() || fullName.length() > 16) {
             return false;
         }
-        return config.getNamePattern().matcher(rawName.trim()).matches();
+        String candidate = rawName.trim();
+        String prefix = config.getNamePrefix();
+        String suffix = config.getNameSuffix();
+        if (!prefix.isEmpty() && candidate.toLowerCase(Locale.ROOT).startsWith(prefix.toLowerCase(Locale.ROOT))) {
+            String stripped = candidate.substring(prefix.length());
+            if (!stripped.isEmpty()) {
+                candidate = stripped;
+            }
+        }
+        if (!suffix.isEmpty() && candidate.toLowerCase(Locale.ROOT).endsWith(suffix.toLowerCase(Locale.ROOT))) {
+            String stripped = candidate.substring(0, candidate.length() - suffix.length());
+            if (!stripped.isEmpty()) {
+                candidate = stripped;
+            }
+        }
+        return config.getNamePattern().matcher(candidate).matches();
     }
 
     public boolean isNameConflict(String fullName) {
@@ -277,7 +305,8 @@ public final class BotManager {
             settings,
             initialSkin,
             System.currentTimeMillis(),
-            lifespan
+            lifespan,
+            true
         );
         if (instance == null) {
             messages.send(creator, "error.spawn-failed", Map.of("name", fullName, "reason", "NMS spawn exception"));
@@ -321,13 +350,26 @@ public final class BotManager {
             data.getSettings(),
             data.getSkin(),
             System.currentTimeMillis(),
-            data.getLifespanMinutes()
+            data.getLifespanMinutes(),
+            true
         );
         if (instance == null) {
             return null;
         }
 
         instance.applySavedProfileExtras(data);
+        // Consume stored inventory immediately upon load to guarantee strict item conservation (anti-dupe).
+        if (data.hasStoredInventory()) {
+            BotProfileData consumed = data.copyWithoutInventory();
+            submitStorageTask(() -> {
+                try {
+                    storage.save(consumed);
+                } catch (Exception e) {
+                    plugin.getLogger().log(Level.WARNING, "Failed to consume stored inventory for " + consumed.getName(), e);
+                }
+            });
+        }
+
         for (BotProfileData.SavedActionEntry savedAction : data.getActiveActions()) {
             Optional<BotActionType> type = BotActionType.fromId(savedAction.type());
             Optional<BotActionMode> mode = BotActionMode.fromId(savedAction.mode());
@@ -350,10 +392,16 @@ public final class BotManager {
         BotSettings settings,
         BotSkin skin,
         long createdAtMillis,
-        int lifespanMinutes
+        int lifespanMinutes,
+        boolean resetFreshPlayerState
     ) {
         try {
             NmsBotBridge bridge = nmsAdapter.spawnFakePlayer(botUuid, fullName, location, skin);
+            bridge.setInteractionReach(config.getInteractionReach());
+            if (resetFreshPlayerState) {
+                bridge.resetFreshPlayerState();
+            }
+
             FakePlayerInstance instance = new FakePlayerInstance(
                 bridge,
                 ownerUuid,
@@ -382,9 +430,17 @@ public final class BotManager {
         if (bot == null) {
             return;
         }
+        guiManager.flushPendingSync(bot);
+        autoEatService.cancelAndRestore(bot);
+
         if (saveBeforeRemove) {
-            saveBotSync(bot);
+            BotProfileData snapshot = bot.toProfileData(true);
+            savedBotNamesCache.add(snapshot.getName());
+            saveProfileSerialized(snapshot);
+        } else {
+            clearStoredInventoryAsync(bot.getKey());
         }
+
         cleanupBotServices(bot);
         botsByKey.remove(bot.getKey());
         botsByUuid.remove(bot.getUniqueId());
@@ -398,9 +454,15 @@ public final class BotManager {
     }
 
     private void cleanupDetachedBot(FakePlayerInstance bot, String reason) {
+        autoEatService.cancelAndRestore(bot);
         cleanupBotServices(bot);
         botsByKey.remove(bot.getKey());
         botsByUuid.remove(bot.getUniqueId());
+        try {
+            bot.getBridge().disconnect(reason);
+        } catch (Throwable t) {
+            plugin.getLogger().log(Level.WARNING, "Error cleaning up detached fake player " + bot.getName(), t);
+        }
         Bukkit.getPluginManager().callEvent(new FakePlayerRemoveEvent(bot, reason));
     }
 
@@ -410,6 +472,7 @@ public final class BotManager {
         restockService.removeBot(bot.getUniqueId());
         autoEatService.removeBot(bot.getUniqueId());
         autoFishService.removeBot(bot.getUniqueId());
+        bot.clearPauseReasons();
         guiManager.closeAllForBot(bot.getUniqueId());
         tabDisplayService.removeFromTeam(bot.getName());
     }
@@ -444,77 +507,117 @@ public final class BotManager {
             return;
         }
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            try {
-                List<BotProfileData> residents = storage.loadResidents();
-                int restored = 0;
-                for (BotProfileData profile : residents) {
-                    if (spawnFromProfile(profile) != null) {
-                        restored++;
-                    }
-                }
-                if (restored > 0) {
-                    plugin.getLogger().info("Restored " + restored + " resident fake player(s) from " + storage.getBackendName() + " storage.");
-                }
-            } catch (Exception e) {
-                plugin.getLogger().log(Level.SEVERE, "Failed to restore resident fake players", e);
+            if (!plugin.isEnabled()) {
+                return;
             }
+            submitStorageTask(() -> {
+                try {
+                    List<BotProfileData> residents = storage.loadResidents();
+                    if (residents.isEmpty() || !plugin.isEnabled()) {
+                        return;
+                    }
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (!plugin.isEnabled()) {
+                            return;
+                        }
+                        int restored = 0;
+                        for (BotProfileData profile : residents) {
+                            if (spawnFromProfile(profile) != null) {
+                                restored++;
+                            }
+                        }
+                        if (restored > 0) {
+                            plugin.getLogger().info("Restored " + restored + " resident fake player(s) from " + storage.getBackendName() + " storage.");
+                        }
+                    });
+                } catch (Exception e) {
+                    plugin.getLogger().log(Level.SEVERE, "Failed to restore resident fake players", e);
+                }
+            });
         }, config.getRestoreDelayTicks());
     }
 
-    public void saveBotSync(FakePlayerInstance bot) {
-        try {
-            BotProfileData snapshot = bot.toProfileData();
-            storage.save(snapshot);
-            savedBotNamesCache.add(snapshot.getName());
-        } catch (Exception e) {
-            plugin.getLogger().log(Level.WARNING, "Failed to save fake player " + bot.getName(), e);
+    public boolean saveBotForSender(CommandSender sender, FakePlayerInstance bot) {
+        if (bot == null || !bot.isOnline()) {
+            return false;
         }
-    }
+        guiManager.flushPendingSync(bot);
+        autoEatService.cancelAndRestore(bot);
 
-    public void saveBotAsync(FakePlayerInstance bot) {
-        BotProfileData snapshot = bot.toProfileData();
+        boolean includeInventory = bot.getSettings().isResident()
+            || (sender != null && sender.hasPermission("fastfakeplayer.admin"));
+        BotProfileData snapshot = bot.toProfileData(includeInventory);
         savedBotNamesCache.add(snapshot.getName());
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            try {
-                storage.save(snapshot);
-            } catch (Exception e) {
-                plugin.getLogger().log(Level.WARNING, "Failed to async save fake player " + snapshot.getName(), e);
-            }
-        });
+        saveProfileSerialized(snapshot);
+
+        if (sender != null) {
+            messages.send(sender, includeInventory ? "info.saved-one" : "info.saved-template", Map.of("name", bot.getName()));
+        }
+        return includeInventory;
     }
 
-    public int saveAllOnlineBotsAsync() {
+    public int saveAllOnlineBotsForSender(CommandSender sender) {
         List<BotProfileData> snapshots = new ArrayList<>();
+        boolean admin = sender != null && sender.hasPermission("fastfakeplayer.admin");
         for (FakePlayerInstance bot : botsByKey.values()) {
-            if (bot.isOnline()) {
-                BotProfileData snapshot = bot.toProfileData();
+            if (bot.isOnline() && (sender == null || canManage(sender, bot))) {
+                guiManager.flushPendingSync(bot);
+                autoEatService.cancelAndRestore(bot);
+                boolean includeInventory = bot.getSettings().isResident() || admin;
+                BotProfileData snapshot = bot.toProfileData(includeInventory);
                 snapshots.add(snapshot);
                 savedBotNamesCache.add(snapshot.getName());
             }
         }
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            for (BotProfileData data : snapshots) {
-                try {
-                    storage.save(data);
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Failed to save fake player " + data.getName(), e);
+        if (!snapshots.isEmpty()) {
+            submitStorageTask(() -> {
+                for (BotProfileData data : snapshots) {
+                    try {
+                        storage.save(data);
+                    } catch (Exception e) {
+                        plugin.getLogger().log(Level.WARNING, "Failed to save fake player " + data.getName(), e);
+                    }
                 }
+            });
+        }
+        return snapshots.size();
+    }
+
+    public void clearStoredInventoryAsync(String botKey) {
+        if (botKey == null || botKey.isBlank()) {
+            return;
+        }
+        String normalizedKey = botKey.trim().toLowerCase(Locale.ROOT);
+        boolean maybeSaved = savedBotNamesCache.stream()
+            .anyMatch(name -> name.equalsIgnoreCase(normalizedKey));
+        if (!maybeSaved) {
+            return;
+        }
+        submitStorageTask(() -> {
+            try {
+                Optional<BotProfileData> existing = storage.load(normalizedKey);
+                if (existing.isPresent() && existing.get().hasStoredInventory()) {
+                    storage.save(existing.get().copyWithoutInventory());
+                }
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING, "Failed to clear stored inventory for " + normalizedKey, e);
             }
         });
-        return snapshots.size();
     }
 
     private void autoSaveOnlineBots() {
         List<BotProfileData> snapshots = new ArrayList<>();
         for (FakePlayerInstance bot : botsByKey.values()) {
             if (bot.isOnline() && bot.getSettings().isResident()) {
-                snapshots.add(bot.toProfileData());
+                guiManager.flushPendingSync(bot);
+                autoEatService.cancelAndRestore(bot);
+                snapshots.add(bot.toProfileData(true));
             }
         }
         if (snapshots.isEmpty()) {
             return;
         }
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+        submitStorageTask(() -> {
             for (BotProfileData data : snapshots) {
                 try {
                     storage.save(data);
@@ -525,18 +628,42 @@ public final class BotManager {
         });
     }
 
-    public Optional<BotProfileData> loadSavedProfile(String keyOrName) {
-        try {
-            Optional<BotProfileData> direct = storage.load(keyOrName);
-            if (direct.isPresent()) {
-                return direct;
+    private void saveProfileSerialized(BotProfileData snapshot) {
+        if (storageExecutor.isShutdown()) {
+            try {
+                storage.save(snapshot);
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING, "Failed to save fake player " + snapshot.getName(), e);
             }
-            String prefixed = buildFullBotName(keyOrName);
-            return storage.load(prefixed);
-        } catch (Exception e) {
-            plugin.getLogger().log(Level.WARNING, "Failed to load saved profile: " + keyOrName, e);
-            return Optional.empty();
+            return;
         }
+        submitStorageTask(() -> {
+            try {
+                storage.save(snapshot);
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING, "Failed to async save fake player " + snapshot.getName(), e);
+            }
+        });
+    }
+
+    public CompletableFuture<Optional<BotProfileData>> loadSavedProfileAsync(String keyOrName) {
+        if (keyOrName == null || keyOrName.isBlank()) {
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+        String directKey = keyOrName.trim();
+        String prefixedKey = buildFullBotName(directKey);
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                Optional<BotProfileData> direct = storage.load(directKey);
+                if (direct.isPresent()) {
+                    return direct;
+                }
+                return storage.load(prefixedKey);
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING, "Failed to load saved profile: " + directKey, e);
+                return Optional.empty();
+            }
+        }, storageExecutor);
     }
 
     public List<String> listSavedBotNames() {
@@ -547,9 +674,12 @@ public final class BotManager {
         if (notifyTarget != null) {
             messages.send(notifyTarget, "info.skin-fetching", Map.of("skin", skinName));
         }
-        skinService.fetchSkinAsync(skinName).thenAccept(optionalSkin ->
+        skinService.fetchSkinAsync(skinName).thenAccept(optionalSkin -> {
+            if (!plugin.isEnabled()) {
+                return;
+            }
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (!bot.isOnline()) {
+                if (!plugin.isEnabled() || !bot.isOnline()) {
                     return;
                 }
                 if (optionalSkin.isPresent()) {
@@ -564,8 +694,8 @@ public final class BotManager {
                 } else if (notifyTarget != null) {
                     messages.send(notifyTarget, "info.skin-failed", Map.of("skin", skinName));
                 }
-            })
-        );
+            });
+        });
     }
 
     public void setAction(FakePlayerInstance bot, BotActionType type, BotActionMode mode, int intervalTicks) {
@@ -602,7 +732,9 @@ public final class BotManager {
 
     public void refreshTabDisplayAll() {
         tabDisplayService.refreshTeamStyle();
+        double reach = config.getInteractionReach();
         for (FakePlayerInstance bot : botsByKey.values()) {
+            bot.getBridge().setInteractionReach(reach);
             tabDisplayService.applyTabStyle(bot);
         }
     }
@@ -635,6 +767,14 @@ public final class BotManager {
         return botsByKey.values().stream().map(FakePlayerInstance::getName).sorted().toList();
     }
 
+    private void submitStorageTask(Runnable task) {
+        if (storageExecutor.isShutdown()) {
+            task.run();
+            return;
+        }
+        storageExecutor.execute(task);
+    }
+
     public void shutdown() {
         if (tickTask != null) {
             tickTask.cancel();
@@ -652,5 +792,16 @@ public final class BotManager {
             removeBot(bot, "Server shutting down", shouldSave);
         }
         tabDisplayService.cleanupTeam();
+
+        storageExecutor.shutdown();
+        try {
+            if (!storageExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                plugin.getLogger().warning("Timed out waiting for storage I/O queue to drain during shutdown.");
+                storageExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            storageExecutor.shutdownNow();
+        }
     }
 }

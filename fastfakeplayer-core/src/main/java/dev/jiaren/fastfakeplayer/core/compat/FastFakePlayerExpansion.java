@@ -8,6 +8,7 @@ import dev.jiaren.fastfakeplayer.core.config.PluginConfig;
 import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 import org.bukkit.Location;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -83,34 +84,41 @@ public final class FastFakePlayerExpansion extends PlaceholderExpansion {
         }
         if (lower.startsWith("bot_world_")) {
             FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_world_".length()));
-            if (bot == null || bot.getBukkitPlayer().getWorld() == null) return "";
-            return bot.getBukkitPlayer().getWorld().getName();
+            Player bp = bot == null ? null : bot.getBukkitPlayer();
+            if (bp == null || bp.getWorld() == null) return "";
+            return bp.getWorld().getName();
         }
         if (lower.startsWith("bot_x_")) {
             FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_x_".length()));
-            return bot == null ? "0" : String.valueOf(bot.getBukkitPlayer().getLocation().getBlockX());
+            Player bp = bot == null ? null : bot.getBukkitPlayer();
+            return bp == null ? "0" : String.valueOf(bp.getLocation().getBlockX());
         }
         if (lower.startsWith("bot_y_")) {
             FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_y_".length()));
-            return bot == null ? "0" : String.valueOf(bot.getBukkitPlayer().getLocation().getBlockY());
+            Player bp = bot == null ? null : bot.getBukkitPlayer();
+            return bp == null ? "0" : String.valueOf(bp.getLocation().getBlockY());
         }
         if (lower.startsWith("bot_z_")) {
             FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_z_".length()));
-            return bot == null ? "0" : String.valueOf(bot.getBukkitPlayer().getLocation().getBlockZ());
+            Player bp = bot == null ? null : bot.getBukkitPlayer();
+            return bp == null ? "0" : String.valueOf(bp.getLocation().getBlockZ());
         }
         if (lower.startsWith("bot_coords_")) {
             FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_coords_".length()));
-            if (bot == null) return "";
-            Location loc = bot.getBukkitPlayer().getLocation();
+            Player bp = bot == null ? null : bot.getBukkitPlayer();
+            if (bp == null) return "";
+            Location loc = bp.getLocation();
             return loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ();
         }
         if (lower.startsWith("bot_health_")) {
             FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_health_".length()));
-            return bot == null ? "0.0" : String.format(Locale.ROOT, "%.1f", bot.getBukkitPlayer().getHealth());
+            Player bp = bot == null ? null : bot.getBukkitPlayer();
+            return bp == null ? "0.0" : String.format(Locale.ROOT, "%.1f", bp.getHealth());
         }
         if (lower.startsWith("bot_food_")) {
             FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_food_".length()));
-            return bot == null ? "0" : String.valueOf(bot.getBukkitPlayer().getFoodLevel());
+            Player bp = bot == null ? null : bot.getBukkitPlayer();
+            return bp == null ? "0" : String.valueOf(bp.getFoodLevel());
         }
         if (lower.startsWith("bot_owner_")) {
             FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_owner_".length()));

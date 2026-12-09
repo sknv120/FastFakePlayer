@@ -30,6 +30,7 @@ public final class AutoFishService {
     private final NavigationService navigationService;
     private final ContainerRestockService restockService;
     private final Map<UUID, FishSession> sessions = new ConcurrentHashMap<>();
+    private InventoryGuiManager guiManager;
     private long currentTick;
 
     public AutoFishService(
@@ -40,6 +41,10 @@ public final class AutoFishService {
         this.config = config;
         this.navigationService = navigationService;
         this.restockService = restockService;
+    }
+
+    public void setGuiManager(InventoryGuiManager guiManager) {
+        this.guiManager = guiManager;
     }
 
     public void handleFishEvent(FakePlayerInstance bot, PlayerFishEvent event) {
@@ -71,11 +76,11 @@ public final class AutoFishService {
         currentTick++;
         for (FakePlayerInstance bot : bots) {
             if (!bot.isOnline()) {
-                sessions.remove(bot.getUniqueId());
+                cleanupSession(bot.getUniqueId());
                 continue;
             }
             if (!bot.getActiveActions().containsKey(BotActionType.FISH)) {
-                sessions.remove(bot.getUniqueId());
+                cleanupSession(bot.getUniqueId());
                 continue;
             }
             if (bot.isActionsPaused() || navigationService.isBusyWithLogistics(bot.getUniqueId())) {
@@ -108,6 +113,9 @@ public final class AutoFishService {
             if (currentTick - session.castTick >= config.getAutoFishBiteTimeoutTicks()) {
                 if (ensureFishingRodInMainHand(bot)) {
                     bot.getBridge().useMainHandItem();
+                }
+                if (activeHook.isValid()) {
+                    activeHook.remove();
                 }
                 session.hookRef = null;
                 session.nextCastAllowedTick = currentTick + config.getAutoFishRecastDelayTicks();
@@ -152,9 +160,13 @@ public final class AutoFishService {
         for (int slot = 9; slot < 36; slot++) {
             ItemStack item = inv.getItem(slot);
             if (item != null && item.getType() == Material.FISHING_ROD) {
-                ItemStack prev = inv.getItemInMainHand();
+                ItemStack prev = inv.getItemInMainHand().clone();
+                ItemStack rod = item.clone();
                 inv.setItem(slot, prev.getType().isAir() ? null : prev);
-                inv.setItemInMainHand(item);
+                inv.setItemInMainHand(rod);
+                if (guiManager != null) {
+                    guiManager.notifyExternalInventoryChange(bot.getUniqueId());
+                }
                 return true;
             }
         }
@@ -191,17 +203,24 @@ public final class AutoFishService {
         if (bot == null) {
             return;
         }
-        FishSession session = sessions.remove(bot.getUniqueId());
+        cleanupSession(bot.getUniqueId());
+    }
+
+    public void removeBot(UUID botUuid) {
+        cleanupSession(botUuid);
+    }
+
+    private void cleanupSession(UUID botUuid) {
+        if (botUuid == null) {
+            return;
+        }
+        FishSession session = sessions.remove(botUuid);
         if (session != null && session.hookRef != null) {
             FishHook hook = session.hookRef.get();
             if (hook != null && hook.isValid()) {
                 hook.remove();
             }
         }
-    }
-
-    public void removeBot(UUID botUuid) {
-        sessions.remove(botUuid);
     }
 
     private static final class FishSession {

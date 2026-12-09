@@ -5,6 +5,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
+import org.bukkit.plugin.java.JavaPlugin;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.logging.Logger;
 
 public final class LoginPluginCompat {
+    private final JavaPlugin plugin;
     private final PluginConfig config;
     private final Logger logger;
 
@@ -20,7 +22,8 @@ public final class LoginPluginCompat {
     private boolean loginSecurityDetected;
     private boolean libreLoginDetected;
 
-    public LoginPluginCompat(PluginConfig config, Logger logger) {
+    public LoginPluginCompat(JavaPlugin plugin, PluginConfig config, Logger logger) {
+        this.plugin = plugin;
         this.config = config;
         this.logger = logger;
         detectPlugins();
@@ -48,6 +51,24 @@ public final class LoginPluginCompat {
         if (!config.isLoginPluginAutoBypass() || fakePlayer == null) {
             return;
         }
+        runBypassNow(fakePlayer);
+        // Re-check 2 ticks later for login plugins (e.g., AuthMe async DB load) that finish join handling asynchronously.
+        if ((authMeDetected || catSeedDetected) && plugin.isEnabled()) {
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                if (!plugin.isEnabled() || !fakePlayer.isOnline()) {
+                    return;
+                }
+                if (authMeDetected) {
+                    bypassAuthMe(fakePlayer);
+                }
+                if (catSeedDetected) {
+                    bypassCatSeedLogin(fakePlayer);
+                }
+            }, 2L);
+        }
+    }
+
+    private void runBypassNow(Player fakePlayer) {
         if (authMeDetected) {
             bypassAuthMe(fakePlayer);
         }
@@ -121,26 +142,40 @@ public final class LoginPluginCompat {
 
     private void bypassLibreLogin(Player player) {
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("LibreLogin");
-            if (plugin == null) {
+            Plugin librePlugin = Bukkit.getPluginManager().getPlugin("LibreLogin");
+            if (librePlugin == null) {
                 return;
             }
-            Method getLibreLogin = plugin.getClass().getMethod("getLibreLogin");
-            Object libreLogin = getLibreLogin.invoke(plugin);
+            Method getLibreLogin = librePlugin.getClass().getMethod("getLibreLogin");
+            Object libreLogin = getLibreLogin.invoke(librePlugin);
             if (libreLogin == null) {
                 return;
             }
             Object authHandler = libreLogin.getClass().getMethod("getAuthorizationProvider").invoke(libreLogin);
             if (authHandler != null) {
+                Object databaseProvider = libreLogin.getClass().getMethod("getDatabaseProvider").invoke(libreLogin);
+                Object user = null;
+                try {
+                    user = databaseProvider.getClass().getMethod("getByUUID", java.util.UUID.class)
+                        .invoke(databaseProvider, player.getUniqueId());
+                } catch (Throwable ignored) {
+                }
+                if (user == null) {
+                    try {
+                        user = databaseProvider.getClass().getMethod("getByName", String.class)
+                            .invoke(databaseProvider, player.getName());
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (user == null) {
+                    debug("LibreLogin user record not found for fake player " + player.getName()
+                        + "; configure LibreLogin bot whitelist if needed.");
+                    return;
+                }
                 for (Method m : authHandler.getClass().getMethods()) {
                     if (m.getName().equals("authorize") && m.getParameterCount() == 2) {
-                        Object databaseProvider = libreLogin.getClass().getMethod("getDatabaseProvider").invoke(libreLogin);
-                        Method getByUuid = databaseProvider.getClass().getMethod("getByUUID", java.util.UUID.class);
-                        Object user = getByUuid.invoke(databaseProvider, player.getUniqueId());
-                        if (user != null) {
-                            m.invoke(authHandler, user, player);
-                            debug("Bypassed LibreLogin for fake player " + player.getName());
-                        }
+                        m.invoke(authHandler, user, player);
+                        debug("Bypassed LibreLogin for fake player " + player.getName());
                         break;
                     }
                 }

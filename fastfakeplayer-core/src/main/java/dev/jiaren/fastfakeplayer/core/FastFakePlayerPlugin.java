@@ -52,7 +52,7 @@ public final class FastFakePlayerPlugin extends JavaPlugin {
             return;
         }
 
-        this.botStorage = StorageFactory.create(getDataFolder().toPath(), pluginConfig);
+        this.botStorage = StorageFactory.create(getDataFolder().toPath(), pluginConfig, getLogger());
         try {
             this.botStorage.init();
             getLogger().info("Initialized storage backend: " + botStorage.getBackendName());
@@ -63,7 +63,7 @@ public final class FastFakePlayerPlugin extends JavaPlugin {
         }
 
         this.skinService = new SkinService(getDataFolder().toPath(), pluginConfig, getLogger());
-        this.loginCompat = new LoginPluginCompat(pluginConfig, getLogger());
+        this.loginCompat = new LoginPluginCompat(this, pluginConfig, getLogger());
         this.papiHook = new PlaceholderApiHook(getLogger());
 
         TabDisplayService tabDisplayService = new TabDisplayService(pluginConfig, messageService, papiHook);
@@ -77,6 +77,10 @@ public final class FastFakePlayerPlugin extends JavaPlugin {
         actionEngine.bindServices(autoEatService, autoFishService);
 
         this.guiManager = new InventoryGuiManager(this, messageService);
+        restockService.setGuiManager(guiManager);
+        autoEatService.setGuiManager(guiManager);
+        autoFishService.setGuiManager(guiManager);
+        actionEngine.setGuiManager(guiManager);
         this.menuGuiManager = new BotMenuGuiManager(pluginConfig, messageService, guiManager);
 
         this.botManager = new BotManager(

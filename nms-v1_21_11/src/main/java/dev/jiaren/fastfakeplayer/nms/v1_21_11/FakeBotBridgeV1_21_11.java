@@ -7,6 +7,7 @@ import dev.jiaren.fastfakeplayer.api.NmsBotBridge;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -25,19 +26,24 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.entity.CraftEntity;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.Damageable;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.potion.PotionEffect;
 import org.bukkit.util.RayTraceResult;
 
 import java.util.Set;
 import java.util.UUID;
 
 public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
-    private static final double INTERACT_REACH = 4.5;
-
     private final MinecraftServer server;
-    private final ServerPlayer player;
+    private final UUID uuid;
     private final FakeConnectionV1_21_11 fakeConnection;
+
+    private ServerPlayer player;
+    private double interactionReach = 4.5;
 
     private float moveForward;
     private float moveStrafe;
@@ -54,6 +60,7 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
     ) {
         this.server = server;
         this.player = player;
+        this.uuid = player.getUUID();
         this.fakeConnection = fakeConnection;
     }
 
@@ -64,7 +71,7 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
 
     @Override
     public UUID getUniqueId() {
-        return player.getUUID();
+        return uuid;
     }
 
     @Override
@@ -75,6 +82,50 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
     @Override
     public boolean isConnected() {
         return fakeConnection.isConnected() && !player.hasDisconnected();
+    }
+
+    @Override
+    public void setInteractionReach(double reach) {
+        this.interactionReach = Math.max(2.0, Math.min(8.0, reach));
+    }
+
+    @Override
+    public void resetFreshPlayerState() {
+        Player bukkit = getBukkitPlayer();
+        bukkit.getInventory().clear();
+        bukkit.getInventory().setArmorContents(new org.bukkit.inventory.ItemStack[4]);
+        bukkit.getInventory().setItemInOffHand(null);
+        bukkit.getEnderChest().clear();
+        bukkit.setExp(0.0f);
+        bukkit.setLevel(0);
+        bukkit.setFireTicks(0);
+        bukkit.setFreezeTicks(0);
+        bukkit.setFallDistance(0.0f);
+        for (PotionEffect effect : bukkit.getActivePotionEffects()) {
+            bukkit.removePotionEffect(effect.getType());
+        }
+        player.setHealth(player.getMaxHealth());
+        bukkit.setFoodLevel(20);
+        bukkit.setSaturation(5.0f);
+    }
+
+    @Override
+    public boolean respawn() {
+        stopMining();
+        if (!fakeConnection.isConnected()) {
+            return false;
+        }
+        getBukkitPlayer().spigot().respawn();
+        ServerPlayer fresh = server.getPlayerList().getPlayer(uuid);
+        if (fresh == null) {
+            return false;
+        }
+        this.player = fresh;
+        if (this.player.connection != null) {
+            this.player.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
+            this.player.connection.resetPosition();
+        }
+        return true;
     }
 
     @Override
@@ -106,7 +157,10 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
         double vz = velocity.z;
 
         if (moveForward != 0.0f || moveStrafe != 0.0f) {
-            double speed = player.isSprinting() ? 0.28 : (player.isShiftKeyDown() ? 0.065 : 0.215);
+            double baseSpeed = Math.max(0.05, player.getSpeed() * 2.15);
+            double speed = player.isSprinting()
+                ? baseSpeed * 1.3
+                : (player.isShiftKeyDown() ? baseSpeed * 0.3 : baseSpeed);
             double yawRad = Math.toRadians(player.getYRot());
             double sin = Math.sin(yawRad);
             double cos = Math.cos(yawRad);
@@ -115,8 +169,11 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
             double dz = (moveForward * cos + moveStrafe * sin);
             double len = Math.hypot(dx, dz);
             if (len > 1.0e-4) {
-                vx = (dx / len) * speed;
-                vz = (dz / len) * speed;
+                double targetVx = (dx / len) * speed;
+                double targetVz = (dz / len) * speed;
+                double accel = player.onGround() ? 0.65 : 0.25;
+                vx = vx * (1.0 - accel) + targetVx * accel;
+                vz = vz * (1.0 - accel) + targetVz * accel;
             }
         }
 
@@ -130,13 +187,15 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
 
         Vec3 step = new Vec3(vx, vy, vz);
         if (step.lengthSqr() > 1.0e-7 || !player.onGround()) {
+            player.setDeltaMovement(step);
             player.move(MoverType.SELF, step);
         }
 
+        Vec3 afterMove = player.getDeltaMovement();
         double drag = player.onGround() ? 0.546 : 0.91;
-        double nextVx = Math.abs(vx * drag) < 0.003 ? 0.0 : vx * drag;
-        double nextVz = Math.abs(vz * drag) < 0.003 ? 0.0 : vz * drag;
-        double nextVy = player.onGround() && vy < 0.0 ? 0.0 : vy;
+        double nextVx = Math.abs(afterMove.x * drag) < 0.003 ? 0.0 : afterMove.x * drag;
+        double nextVz = Math.abs(afterMove.z * drag) < 0.003 ? 0.0 : afterMove.z * drag;
+        double nextVy = player.onGround() && afterMove.y < 0.0 ? 0.0 : afterMove.y;
         player.setDeltaMovement(nextVx, nextVy, nextVz);
     }
 
@@ -173,14 +232,22 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
             player.jumpFromGround();
         } else if (player.isInWater()) {
             Vec3 v = player.getDeltaMovement();
-            player.setDeltaMovement(v.x, 0.04, v.z);
+            player.setDeltaMovement(v.x, Math.min(0.18, v.y + 0.06), v.z);
         }
     }
 
     @Override
     public boolean attack() {
+        return attack(false);
+    }
+
+    @Override
+    public boolean attack(boolean respectCooldown) {
+        if (respectCooldown && player.getAttackStrengthScale(0.5f) < 1.0f) {
+            return false;
+        }
         Player bukkit = getBukkitPlayer();
-        RayTraceResult entityHit = rayTraceTargetEntity(bukkit);
+        RayTraceResult entityHit = rayTraceVisibleAttackTarget(bukkit);
         player.swing(InteractionHand.MAIN_HAND);
         if (entityHit != null && entityHit.getHitEntity() != null) {
             Entity nmsTarget = ((CraftEntity) entityHit.getHitEntity()).getHandle();
@@ -196,7 +263,7 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
         Player bukkit = getBukkitPlayer();
         ServerLevel level = player.level();
 
-        RayTraceResult entityHit = rayTraceTargetEntity(bukkit);
+        RayTraceResult entityHit = rayTraceVisibleEntity(bukkit);
         if (entityHit != null && entityHit.getHitEntity() != null) {
             Entity nmsTarget = ((CraftEntity) entityHit.getHitEntity()).getHandle();
             for (InteractionHand hand : InteractionHand.values()) {
@@ -304,11 +371,13 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
                 ++actionSequence
             );
             player.swing(InteractionHand.MAIN_HAND);
-            if (player.isCreative()) {
+            if (player.isCreative() || level.getBlockState(targetPos).isAir()) {
                 this.miningPos = null;
                 this.miningFace = null;
+                this.miningProgress = 0.0f;
                 return true;
             }
+            return false;
         }
 
         float destroyDelta = state.getDestroyProgress(player, level, targetPos);
@@ -359,8 +428,8 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
     @Override
     public void swapHands() {
         PlayerInventory inv = getBukkitPlayer().getInventory();
-        org.bukkit.inventory.ItemStack main = inv.getItemInMainHand();
-        org.bukkit.inventory.ItemStack off = inv.getItemInOffHand();
+        org.bukkit.inventory.ItemStack main = inv.getItemInMainHand().clone();
+        org.bukkit.inventory.ItemStack off = inv.getItemInOffHand().clone();
         inv.setItemInMainHand(off);
         inv.setItemInOffHand(main);
         player.swing(InteractionHand.MAIN_HAND);
@@ -378,6 +447,9 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
             return;
         }
         stopMining();
+        if (player.isPassenger()) {
+            player.stopRiding();
+        }
         ServerLevel targetLevel = ((CraftWorld) location.getWorld()).getHandle();
         player.teleportTo(
             targetLevel,
@@ -389,6 +461,9 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
             location.getPitch(),
             true
         );
+        if (player.connection != null) {
+            player.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
+        }
         setRotation(location.getYaw(), location.getPitch());
         if (player.connection != null) {
             player.connection.resetPosition();
@@ -401,7 +476,8 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
         PlayerProfile profile = bukkit.getPlayerProfile();
         profile.removeProperty("textures");
         if (skin != null && skin.isValid()) {
-            profile.setProperty(new ProfileProperty("textures", skin.textureValue(), skin.textureSignature()));
+            String sig = (skin.textureSignature() == null || skin.textureSignature().isBlank()) ? null : skin.textureSignature();
+            profile.setProperty(new ProfileProperty("textures", skin.textureValue(), sig));
         }
         bukkit.setPlayerProfile(profile);
     }
@@ -409,19 +485,51 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
     @Override
     public void disconnect(String reason) {
         stopMining();
-        if (!player.hasDisconnected() && server.getPlayerList().getPlayer(player.getUUID()) != null) {
+        ServerPlayer active = server.getPlayerList().getPlayer(uuid);
+        if (active != null && !active.hasDisconnected()) {
+            server.getPlayerList().remove(active);
+        } else if (!player.hasDisconnected() && server.getPlayerList().getPlayer(player.getUUID()) != null) {
             server.getPlayerList().remove(player);
         }
         fakeConnection.closeSilently();
     }
 
-    private RayTraceResult rayTraceTargetEntity(Player bukkit) {
+    private RayTraceResult rayTraceVisibleAttackTarget(Player bukkit) {
         World world = bukkit.getWorld();
         Location eye = bukkit.getEyeLocation();
+        RayTraceResult blockHit = rayTraceTargetBlock(bukkit);
+        double maxDist = blockHit != null
+            ? eye.toVector().distance(blockHit.getHitPosition())
+            : interactionReach;
+        if (maxDist <= 0.1) {
+            return null;
+        }
         return world.rayTraceEntities(
             eye,
             eye.getDirection(),
-            INTERACT_REACH,
+            Math.min(interactionReach, maxDist),
+            0.25,
+            entity -> !entity.getUniqueId().equals(bukkit.getUniqueId())
+                && entity instanceof Damageable
+                && entity instanceof LivingEntity
+                && !(entity instanceof ArmorStand)
+        );
+    }
+
+    private RayTraceResult rayTraceVisibleEntity(Player bukkit) {
+        World world = bukkit.getWorld();
+        Location eye = bukkit.getEyeLocation();
+        RayTraceResult blockHit = rayTraceTargetBlock(bukkit);
+        double maxDist = blockHit != null
+            ? eye.toVector().distance(blockHit.getHitPosition())
+            : interactionReach;
+        if (maxDist <= 0.1) {
+            return null;
+        }
+        return world.rayTraceEntities(
+            eye,
+            eye.getDirection(),
+            Math.min(interactionReach, maxDist),
             0.25,
             entity -> !entity.getUniqueId().equals(bukkit.getUniqueId())
         );
@@ -430,7 +538,7 @@ public final class FakeBotBridgeV1_21_11 implements NmsBotBridge {
     private RayTraceResult rayTraceTargetBlock(Player bukkit) {
         World world = bukkit.getWorld();
         Location eye = bukkit.getEyeLocation();
-        return world.rayTraceBlocks(eye, eye.getDirection(), INTERACT_REACH, FluidCollisionMode.NEVER, true);
+        return world.rayTraceBlocks(eye, eye.getDirection(), interactionReach, FluidCollisionMode.NEVER, true);
     }
 
     private static Direction toDirection(BlockFace face) {

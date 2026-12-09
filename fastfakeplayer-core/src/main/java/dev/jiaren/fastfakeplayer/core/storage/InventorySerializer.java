@@ -3,8 +3,12 @@ package dev.jiaren.fastfakeplayer.core.storage;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.Base64;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public final class InventorySerializer {
+    private static final Logger LOGGER = Logger.getLogger("FastFakePlayer");
+
     private InventorySerializer() {
     }
 
@@ -26,7 +30,8 @@ public final class InventorySerializer {
             ItemStack[] decoded = ItemStack.deserializeItemsFromBytes(bytes);
             int copyLen = Math.min(expectedSize, decoded.length);
             System.arraycopy(decoded, 0, result, 0, copyLen);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            LOGGER.log(Level.WARNING, "Failed to deserialize bot inventory array", e);
             return new ItemStack[expectedSize];
         }
         return result;
@@ -46,7 +51,8 @@ public final class InventorySerializer {
         try {
             byte[] bytes = Base64.getDecoder().decode(base64);
             return ItemStack.deserializeBytes(bytes);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            LOGGER.log(Level.WARNING, "Failed to deserialize bot offhand item", e);
             return null;
         }
     }
