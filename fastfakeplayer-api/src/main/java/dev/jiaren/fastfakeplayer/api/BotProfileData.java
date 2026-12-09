@@ -2,8 +2,10 @@ package dev.jiaren.fastfakeplayer.api;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 public final class BotProfileData {
@@ -31,6 +33,9 @@ public final class BotProfileData {
     private Map<String, Integer> restockTargets;
     private List<SavedWaypoint> patrolWaypoints;
     private boolean patrolling;
+    private List<BoundContainer> boundContainers;
+    private Set<String> combatWhitelist;
+    private Set<String> combatBlacklist;
 
     public BotProfileData() {
         this.skin = BotSkin.EMPTY;
@@ -38,6 +43,9 @@ public final class BotProfileData {
         this.activeActions = new ArrayList<>();
         this.restockTargets = new LinkedHashMap<>();
         this.patrolWaypoints = new ArrayList<>();
+        this.boundContainers = new ArrayList<>();
+        this.combatWhitelist = new LinkedHashSet<>();
+        this.combatBlacklist = new LinkedHashSet<>();
     }
 
     public record SavedActionEntry(String type, String mode, int intervalTicks) {
@@ -238,6 +246,30 @@ public final class BotProfileData {
         this.patrolling = patrolling;
     }
 
+    public List<BoundContainer> getBoundContainers() {
+        return boundContainers == null ? new ArrayList<>() : boundContainers;
+    }
+
+    public void setBoundContainers(List<BoundContainer> boundContainers) {
+        this.boundContainers = boundContainers == null ? new ArrayList<>() : new ArrayList<>(boundContainers);
+    }
+
+    public Set<String> getCombatWhitelist() {
+        return combatWhitelist == null ? new LinkedHashSet<>() : combatWhitelist;
+    }
+
+    public void setCombatWhitelist(Set<String> combatWhitelist) {
+        this.combatWhitelist = combatWhitelist == null ? new LinkedHashSet<>() : new LinkedHashSet<>(combatWhitelist);
+    }
+
+    public Set<String> getCombatBlacklist() {
+        return combatBlacklist == null ? new LinkedHashSet<>() : combatBlacklist;
+    }
+
+    public void setCombatBlacklist(Set<String> combatBlacklist) {
+        this.combatBlacklist = combatBlacklist == null ? new LinkedHashSet<>() : new LinkedHashSet<>(combatBlacklist);
+    }
+
     public boolean hasStoredInventory() {
         return !getInventoryBase64().isEmpty()
             || !getArmorBase64().isEmpty()
@@ -270,6 +302,9 @@ public final class BotProfileData {
         copy.setRestockTargets(restockTargets);
         copy.setPatrolWaypoints(patrolWaypoints);
         copy.setPatrolling(patrolling);
+        copy.setBoundContainers(boundContainers);
+        copy.setCombatWhitelist(combatWhitelist);
+        copy.setCombatBlacklist(combatBlacklist);
         return copy;
     }
 }

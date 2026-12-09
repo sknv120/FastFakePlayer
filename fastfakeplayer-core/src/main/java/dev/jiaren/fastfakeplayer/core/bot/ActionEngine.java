@@ -17,6 +17,8 @@ public final class ActionEngine {
     private final AutoReplenishService autoReplenishService;
     private AutoEatService autoEatService;
     private AutoFishService autoFishService;
+    private ToolGuardService toolGuardService;
+    private CombatService combatService;
     private InventoryGuiManager guiManager;
     private long currentTick;
 
@@ -24,9 +26,16 @@ public final class ActionEngine {
         this.autoReplenishService = autoReplenishService;
     }
 
-    public void bindServices(AutoEatService autoEatService, AutoFishService autoFishService) {
+    public void bindServices(
+        AutoEatService autoEatService,
+        AutoFishService autoFishService,
+        ToolGuardService toolGuardService,
+        CombatService combatService
+    ) {
         this.autoEatService = autoEatService;
         this.autoFishService = autoFishService;
+        this.toolGuardService = toolGuardService;
+        this.combatService = combatService;
     }
 
     public void setGuiManager(InventoryGuiManager guiManager) {
@@ -134,14 +143,51 @@ public final class ActionEngine {
 
         switch (type) {
             case ATTACK -> {
+                if (toolGuardService != null) {
+                    ToolGuardService.GuardOutcome guard = toolGuardService.checkBeforeAction(instance, BotActionType.ATTACK);
+                    if (guard == ToolGuardService.GuardOutcome.STOP_ACTION) {
+                        stopAction(instance, BotActionType.ATTACK);
+                        return;
+                    }
+                    if (guard == ToolGuardService.GuardOutcome.WAITING_RESTOCK) {
+                        return;
+                    }
+                }
+                if (combatService != null && combatService.isSmartCombatEnabled(instance)) {
+                    if (!combatService.aimAtBestTarget(instance)) {
+                        return;
+                    }
+                }
                 bridge.attack(mode == BotActionMode.CONTINUOUS);
                 autoReplenishService.replenishIfNeeded(instance, prevMain, prevOff);
             }
             case USE -> {
+                if (toolGuardService != null) {
+                    ToolGuardService.GuardOutcome guard = toolGuardService.checkBeforeAction(instance, BotActionType.USE);
+                    if (guard == ToolGuardService.GuardOutcome.STOP_ACTION) {
+                        stopAction(instance, BotActionType.USE);
+                        return;
+                    }
+                    if (guard == ToolGuardService.GuardOutcome.WAITING_RESTOCK) {
+                        return;
+                    }
+                }
                 bridge.useItemOrInteract();
                 autoReplenishService.replenishIfNeeded(instance, prevMain, prevOff);
             }
             case MINE -> {
+                if (toolGuardService != null) {
+                    toolGuardService.selectBestToolForMining(instance);
+                    ToolGuardService.GuardOutcome guard = toolGuardService.checkBeforeAction(instance, BotActionType.MINE);
+                    if (guard == ToolGuardService.GuardOutcome.STOP_ACTION) {
+                        stopAction(instance, BotActionType.MINE);
+                        return;
+                    }
+                    if (guard == ToolGuardService.GuardOutcome.WAITING_RESTOCK) {
+                        bridge.stopMining();
+                        return;
+                    }
+                }
                 bridge.tickMineBlock();
                 autoReplenishService.replenishIfNeeded(instance, prevMain, prevOff);
             }

@@ -1,5 +1,6 @@
 package dev.jiaren.fastfakeplayer.core.restock;
 
+import dev.jiaren.fastfakeplayer.api.BoundContainer;
 import dev.jiaren.fastfakeplayer.core.bot.FakePlayerInstance;
 import dev.jiaren.fastfakeplayer.core.bot.InventoryGuiManager;
 import dev.jiaren.fastfakeplayer.core.config.PluginConfig;
@@ -14,14 +15,18 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Container;
+import org.bukkit.block.DoubleChest;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.inventory.meta.Damageable;
+import org.bukkit.inventory.meta.ItemMeta;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -41,6 +46,17 @@ public final class ContainerRestockService {
         Material.SALMON,
         Material.TROPICAL_FISH,
         Material.PUFFERFISH
+    );
+
+    private static final Set<Material> UNIVERSAL_PROTECTED_ITEMS = Set.of(
+        Material.FISHING_ROD,
+        Material.TORCH,
+        Material.SOUL_TORCH,
+        Material.SHIELD,
+        Material.TOTEM_OF_UNDYING,
+        Material.WATER_BUCKET,
+        Material.FLINT_AND_STEEL,
+        Material.SHEARS
     );
 
     private final PluginConfig config;
@@ -69,10 +85,7 @@ public final class ContainerRestockService {
         }
 
         for (FakePlayerInstance bot : bots) {
-            if (!bot.isOnline() || !bot.getSettings().isContainerRestock()) {
-                continue;
-            }
-            if (bot.getRestockTargets().isEmpty()) {
+            if (!bot.isOnline()) {
                 continue;
             }
             if (navigationService.isBusyWithLogistics(bot.getUniqueId()) || bot.isActionsPaused()) {
@@ -83,9 +96,25 @@ public final class ContainerRestockService {
                 continue;
             }
 
-            Map<Material, Integer> deficits = computeDeficits(bot, false);
-            if (!deficits.isEmpty()) {
-                executeRestock(bot, deficits);
+            // 1. Supply restock if enabled & targets configured.
+            if (bot.getSettings().isContainerRestock() && !bot.getRestockTargets().isEmpty()) {
+                Map<Material, Integer> deficits = computeDeficits(bot, false);
+                if (!deficits.isEmpty()) {
+                    if (executeRestock(bot, deficits) > 0) {
+                        continue;
+                    }
+                }
+            }
+
+            // 2. Universal full-bag auto-store for miners / mob farms / farmers / fishers.
+            if (bot.getSettings().isAutoStore()) {
+                Player bp = bot.getBukkitPlayer();
+                if (bp != null && !bp.isDead()) {
+                    int freeSlots = countFreeMainSlots(bp.getInventory());
+                    if (freeSlots <= config.getAutoStoreFreeSlots()) {
+                        triggerDepositLoot(bot, UNIVERSAL_PROTECTED_ITEMS, config.getAutoStoreSearchRadius());
+                    }
+                }
             }
         }
     }
@@ -119,7 +148,7 @@ public final class ContainerRestockService {
             return false;
         }
         Map<Material, Integer> needs = Map.of(material, Math.max(1, amount));
-        return executeRestock(bot, needs) >= 0;
+        return executeRestock(bot, needs) > 0;
     }
 
     public boolean triggerDepositLoot(
@@ -143,7 +172,7 @@ public final class ContainerRestockService {
             return false;
         }
 
-        List<Container> containers = findNearbyContainers(player.getLocation(), searchRadius);
+        List<Container> containers = findCandidateContainers(bot, BoundContainer.Role.DEPOSIT, searchRadius);
         Container targetContainer = null;
         for (Container container : containers) {
             if (hasAnyFreeSlot(container.getInventory()) && canAccessContainer(bot, container.getBlock())) {
@@ -210,10 +239,10 @@ public final class ContainerRestockService {
         if (player == null) {
             return -1;
         }
-        List<Container> containers = findNearbyContainers(player.getLocation(), config.getRestockSearchRadius());
+        List<Container> containers = findCandidateContainers(bot, BoundContainer.Role.SUPPLY, config.getRestockSearchRadius());
         Container chosen = null;
         for (Container container : containers) {
-            if (containerContainsAny(container.getInventory(), deficits.keySet())
+            if (containerContainsSafeAny(bot, container.getInventory(), deficits.keySet())
                 && canAccessContainer(bot, container.getBlock())) {
                 chosen = container;
                 break;
@@ -347,6 +376,9 @@ public final class ContainerRestockService {
                 if (stack == null || stack.getType() != mat || stack.getAmount() <= 0) {
                     continue;
                 }
+                if (!isSafeToolDurability(bot, stack)) {
+                    continue;
+                }
                 int take = Math.min(remaining, stack.getAmount());
                 ItemStack toGive = stack.clone();
                 toGive.setAmount(take);
@@ -465,7 +497,7 @@ public final class ContainerRestockService {
         Material mat = item.getType();
         if (protectedMaterials.contains(mat)
             || bot.getRestockTargets().containsKey(mat)
-            || mat == Material.FISHING_ROD) {
+            || isProtectedToolOrGear(mat)) {
             return false;
         }
         // Keep prepared/cooked foods for auto-eat, but allow depositing raw fish catches.
@@ -473,6 +505,41 @@ public final class ContainerRestockService {
             return false;
         }
         return true;
+    }
+
+    private static boolean isProtectedToolOrGear(Material mat) {
+        if (mat == Material.FISHING_ROD
+            || mat == Material.SHEARS
+            || mat == Material.FLINT_AND_STEEL
+            || mat == Material.SHIELD
+            || mat == Material.TOTEM_OF_UNDYING
+            || mat == Material.TRIDENT
+            || mat == Material.MACE
+            || mat == Material.BRUSH) {
+            return true;
+        }
+        String name = mat.name();
+        return name.endsWith("_PICKAXE")
+            || name.endsWith("_AXE")
+            || name.endsWith("_SHOVEL")
+            || name.endsWith("_HOE")
+            || name.endsWith("_SWORD");
+    }
+
+    private static boolean isSafeToolDurability(FakePlayerInstance bot, ItemStack stack) {
+        if (!bot.getSettings().isToolGuard() || stack == null) {
+            return true;
+        }
+        int maxDur = stack.getType().getMaxDurability();
+        if (maxDur <= 0) {
+            return true;
+        }
+        ItemMeta meta = stack.getItemMeta();
+        if (meta == null || meta.isUnbreakable() || !(meta instanceof Damageable dmg)) {
+            return true;
+        }
+        int remaining = maxDur - dmg.getDamage();
+        return remaining > bot.getSettings().getToolGuardThreshold();
     }
 
     private boolean canAccessContainer(FakePlayerInstance bot, Block block) {
@@ -507,7 +574,64 @@ public final class ContainerRestockService {
         return interactEvent.useInteractedBlock() != Event.Result.DENY;
     }
 
-    private List<Container> findNearbyContainers(Location center, int radius) {
+    private List<Container> findCandidateContainers(
+        FakePlayerInstance bot,
+        BoundContainer.Role requiredRole,
+        int fallbackRadius
+    ) {
+        Player player = bot.getBukkitPlayer();
+        if (player == null || player.getWorld() == null) {
+            return List.of();
+        }
+        Location center = player.getLocation();
+        World world = center.getWorld();
+        double maxBoundDistSq = (double) config.getRestockBoundMaxDistance() * config.getRestockBoundMaxDistance();
+
+        List<Container> boundFound = new ArrayList<>();
+        Set<Location> seenInventories = new HashSet<>();
+
+        for (BoundContainer bc : bot.getBoundContainers()) {
+            boolean roleMatches = requiredRole == BoundContainer.Role.SUPPLY
+                ? bc.role().allowsSupply()
+                : bc.role().allowsDeposit();
+            if (!roleMatches || !world.getName().equals(bc.worldName())) {
+                continue;
+            }
+            if (!world.isChunkLoaded(bc.x() >> 4, bc.z() >> 4)) {
+                continue;
+            }
+            Block block = world.getBlockAt(bc.x(), bc.y(), bc.z());
+            if (!isAllowedContainerType(block.getType())) {
+                continue;
+            }
+            if (block.getLocation().distanceSquared(center) > maxBoundDistSq) {
+                continue;
+            }
+            BlockState state = block.getState(false);
+            if (state instanceof Container container) {
+                Location dedupKey = inventoryDedupKey(container);
+                if (seenInventories.add(dedupKey)) {
+                    boundFound.add(container);
+                }
+            }
+        }
+        boundFound.sort(Comparator.comparingDouble(c -> c.getLocation().distanceSquared(center)));
+
+        if (config.isRestockBindOnlyMode()) {
+            return boundFound;
+        }
+
+        List<Container> nearbyFound = findNearbyContainers(center, fallbackRadius, seenInventories);
+        if (boundFound.isEmpty()) {
+            return nearbyFound;
+        }
+        List<Container> combined = new ArrayList<>(boundFound.size() + nearbyFound.size());
+        combined.addAll(boundFound);
+        combined.addAll(nearbyFound);
+        return combined;
+    }
+
+    private List<Container> findNearbyContainers(Location center, int radius, Set<Location> seenInventories) {
         World world = center.getWorld();
         if (world == null) {
             return List.of();
@@ -516,11 +640,9 @@ public final class ContainerRestockService {
         int maxChunkX = (center.getBlockX() + radius) >> 4;
         int minChunkZ = (center.getBlockZ() - radius) >> 4;
         int maxChunkZ = (center.getBlockZ() + radius) >> 4;
-        double maxDistSq = radius * radius;
+        double maxDistSq = (double) radius * radius;
 
         List<Container> found = new ArrayList<>();
-        Set<Location> seenInventories = new HashSet<>();
-
         for (int cx = minChunkX; cx <= maxChunkX; cx++) {
             for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
                 if (!world.isChunkLoaded(cx, cz)) {
@@ -531,8 +653,7 @@ public final class ContainerRestockService {
                     if (tile instanceof Container container) {
                         double distSq = tile.getLocation().distanceSquared(center);
                         if (distSq <= maxDistSq) {
-                            Location invKey = container.getInventory().getLocation();
-                            Location dedupKey = invKey != null ? invKey : tile.getLocation();
+                            Location dedupKey = inventoryDedupKey(container);
                             if (seenInventories.add(dedupKey)) {
                                 found.add(container);
                             }
@@ -545,16 +666,40 @@ public final class ContainerRestockService {
         return found;
     }
 
-    private static boolean isAllowedContainerType(Material type) {
+    private static Location inventoryDedupKey(Container container) {
+        Location invKey = container.getInventory().getLocation();
+        return invKey != null ? invKey : container.getLocation();
+    }
+
+    public static Location resolveCanonicalBlockLocation(Block block) {
+        if (block == null) {
+            return null;
+        }
+        BlockState state = block.getState(false);
+        if (state instanceof Container container) {
+            InventoryHolder holder = container.getInventory().getHolder();
+            if (holder instanceof DoubleChest dc) {
+                InventoryHolder left = dc.getLeftSide();
+                if (left instanceof Container leftContainer) {
+                    return leftContainer.getLocation();
+                }
+            }
+        }
+        return block.getLocation();
+    }
+
+    public static boolean isAllowedContainerType(Material type) {
         if (type == Material.CHEST || type == Material.TRAPPED_CHEST || type == Material.BARREL) {
             return true;
         }
         return Tag.SHULKER_BOXES.isTagged(type);
     }
 
-    private static boolean containerContainsAny(Inventory inv, Set<Material> materials) {
+    private static boolean containerContainsSafeAny(FakePlayerInstance bot, Inventory inv, Set<Material> materials) {
         for (ItemStack item : inv.getContents()) {
-            if (item != null && !item.getType().isAir() && materials.contains(item.getType())) {
+            if (item != null && !item.getType().isAir()
+                && materials.contains(item.getType())
+                && isSafeToolDurability(bot, item)) {
                 return true;
             }
         }
@@ -563,6 +708,17 @@ public final class ContainerRestockService {
 
     private static boolean hasAnyFreeSlot(Inventory inv) {
         return inv.firstEmpty() != -1;
+    }
+
+    private static int countFreeMainSlots(PlayerInventory inv) {
+        int free = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack item = inv.getItem(i);
+            if (item == null || item.getType().isAir()) {
+                free++;
+            }
+        }
+        return free;
     }
 
     private static int countMaterial(PlayerInventory inv, Material material) {

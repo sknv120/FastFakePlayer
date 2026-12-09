@@ -135,6 +135,18 @@ public final class FastFakePlayerExpansion extends PlaceholderExpansion {
             FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_state_".length()));
             return bot == null ? "离线" : bot.getCurrentTaskSummary();
         }
+        if (lower.startsWith("bot_combat_")) {
+            FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_combat_".length()));
+            return bot == null ? "none" : bot.getSettings().getCombatMode().getId();
+        }
+        if (lower.startsWith("bot_bound_chests_")) {
+            FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_bound_chests_".length()));
+            return bot == null ? "0" : String.valueOf(bot.getBoundContainers().size());
+        }
+        if (lower.startsWith("bot_tool_threshold_")) {
+            FakePlayerInstance bot = botManager.getBotByName(params.substring("bot_tool_threshold_".length()));
+            return bot == null ? "0" : String.valueOf(bot.getSettings().getToolGuardThreshold());
+        }
         return null;
     }
 }

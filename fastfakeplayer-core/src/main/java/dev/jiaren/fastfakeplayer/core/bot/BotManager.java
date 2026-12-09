@@ -13,6 +13,7 @@ import dev.jiaren.fastfakeplayer.api.event.FakePlayerSpawnEvent;
 import dev.jiaren.fastfakeplayer.core.compat.LoginPluginCompat;
 import dev.jiaren.fastfakeplayer.core.config.MessageService;
 import dev.jiaren.fastfakeplayer.core.config.PluginConfig;
+import dev.jiaren.fastfakeplayer.core.nav.FollowService;
 import dev.jiaren.fastfakeplayer.core.nav.NavigationService;
 import dev.jiaren.fastfakeplayer.core.restock.ContainerRestockService;
 import dev.jiaren.fastfakeplayer.core.skin.SkinService;
@@ -57,6 +58,9 @@ public final class BotManager {
     private final ContainerRestockService restockService;
     private final AutoEatService autoEatService;
     private final AutoFishService autoFishService;
+    private final ToolGuardService toolGuardService;
+    private final CombatService combatService;
+    private final FollowService followService;
 
     private final Map<String, FakePlayerInstance> botsByKey = new ConcurrentHashMap<>();
     private final Map<UUID, FakePlayerInstance> botsByUuid = new ConcurrentHashMap<>();
@@ -85,7 +89,10 @@ public final class BotManager {
         NavigationService navigationService,
         ContainerRestockService restockService,
         AutoEatService autoEatService,
-        AutoFishService autoFishService
+        AutoFishService autoFishService,
+        ToolGuardService toolGuardService,
+        CombatService combatService,
+        FollowService followService
     ) {
         this.plugin = plugin;
         this.config = config;
@@ -101,6 +108,9 @@ public final class BotManager {
         this.restockService = restockService;
         this.autoEatService = autoEatService;
         this.autoFishService = autoFishService;
+        this.toolGuardService = toolGuardService;
+        this.combatService = combatService;
+        this.followService = followService;
     }
 
     public void startTasks() {
@@ -162,6 +172,7 @@ public final class BotManager {
         }
 
         navigationService.tick(snapshot);
+        followService.tick(snapshot);
         autoEatService.tick(snapshot);
         autoFishService.tick(snapshot);
         restockService.tick(snapshot);
@@ -469,9 +480,12 @@ public final class BotManager {
     private void cleanupBotServices(FakePlayerInstance bot) {
         actionEngine.stopAll(bot);
         navigationService.removeBot(bot.getUniqueId());
+        followService.removeBot(bot.getUniqueId());
         restockService.removeBot(bot.getUniqueId());
         autoEatService.removeBot(bot.getUniqueId());
         autoFishService.removeBot(bot.getUniqueId());
+        toolGuardService.removeBot(bot.getUniqueId());
+        combatService.removeBot(bot.getUniqueId());
         bot.clearPauseReasons();
         guiManager.closeAllForBot(bot.getUniqueId());
         tabDisplayService.removeFromTeam(bot.getName());
@@ -711,19 +725,38 @@ public final class BotManager {
     }
 
     public int navigateTo(FakePlayerInstance bot, Location target) {
+        followService.stopFollowing(bot);
         return navigationService.navigateTo(bot, target, 1.0, NavigationService.NavKind.GOTO, null, null);
     }
 
     public void stopNavigation(FakePlayerInstance bot, boolean stopPatrol) {
+        followService.stopFollowing(bot);
         navigationService.stopNavigation(bot, stopPatrol);
     }
 
     public boolean startPatrol(FakePlayerInstance bot) {
+        followService.stopFollowing(bot);
         return navigationService.startPatrol(bot);
     }
 
     public void stopPatrol(FakePlayerInstance bot) {
         navigationService.stopPatrol(bot);
+    }
+
+    public void startFollowing(FakePlayerInstance bot, Player target) {
+        followService.startFollowing(bot, target);
+    }
+
+    public boolean stopFollowing(FakePlayerInstance bot) {
+        return followService.stopFollowing(bot);
+    }
+
+    public boolean isFollowing(FakePlayerInstance bot) {
+        return bot != null && followService.isFollowing(bot.getUniqueId());
+    }
+
+    public String getFollowTargetName(FakePlayerInstance bot) {
+        return bot == null ? "" : followService.getTargetName(bot.getUniqueId());
     }
 
     public int triggerManualRestock(FakePlayerInstance bot) {

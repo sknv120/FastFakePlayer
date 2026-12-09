@@ -63,6 +63,20 @@ behavior:
     invulnerable: false
     collidable: true
     skip-sleep: true
+    # 工具低耐久防爆保护（可在箱子菜单单假人自定义开关与阈值）
+    tool-guard: true
+    tool-guard-threshold: 15
+    # 挖掘自动切换最佳工具
+    auto-tool: true
+    # 全职业通用满包自动存箱（矿工/刷怪塔/农夫/钓鱼均生效）
+    auto-store: true
+    # 智能战斗默认索敌模式: none | hostile | animals | all_mobs | whitelist
+    combat-mode: none
+    # 智能战斗默认防误伤保护项（可在箱子菜单单假人自定义）
+    protect-villagers: true
+    protect-iron-golem: true
+    protect-tamed: true
+    protect-named-mobs: true
   # 重启服务器时自动恢复标记为 resident=true 的常驻假人
   restore-resident-on-startup: true
   # 启动后延迟多少 Tick 开始恢复常驻假人（等待世界与其他插件就绪）
@@ -90,6 +104,18 @@ restock:
   search-radius: 12
   # 读写容器前是否触发领地/锁箱保护插件权限检查（强烈建议保持 true 防止盗取他人容器）
   respect-protection-plugins: true
+  # 是否严格仅允许读写已绑定容器:
+  #   false = 优先读写已绑定的专属容器，找不到时回退扫描搜索半径内的合法容器（默认）
+  #   true  = 严格模式，只读写玩家手动绑定的专属容器
+  bind-only-mode: false
+  # 单个假人最多可绑定的专属容器数量
+  max-bound-containers: 8
+  # 已绑定容器允许的最大距离（格）
+  bound-max-distance: 48
+  # 全职业通用满包自动存箱触发空位阈值（主背包空位 <= 此值时自动存箱）
+  auto-store-free-slots: 2
+  # 全职业自动存箱回退半径（格）
+  auto-store-search-radius: 12
   # 后台巡检间隔（Tick，20 Tick = 1 秒）
   check-interval-ticks: 40
   # 当某模板物品库存低于目标数量的该比例时触发补货（例如 0.25 表示低于 25% 或归零时补货）
@@ -129,6 +155,22 @@ auto-fish:
   auto-store-free-slots: 1
   # 自动存箱搜索容器半径（格）
   store-search-radius: 12
+
+# 智能战斗与刷怪塔配置
+combat:
+  # 自动索敌最大距离（格，同时受 behavior.interaction-reach 限制）
+  search-radius: 4.5
+  # 索敌扫描间隔（Tick）
+  scan-interval-ticks: 4
+
+# 轻量智能跟随 (/ffp follow) 配置
+follow:
+  # 距离目标大于此距离时开始 A* 寻路跟上（格）
+  start-distance: 3.5
+  # 靠近至该距离内停步（格）
+  stop-distance: 2.2
+  # 跟随状态检查间隔（Tick）
+  check-interval-ticks: 10
 
 compat:
   # 是否自动检测并放行主流登录插件（AuthMe / CatSeedLogin / LibreLogin / LoginSecurity）

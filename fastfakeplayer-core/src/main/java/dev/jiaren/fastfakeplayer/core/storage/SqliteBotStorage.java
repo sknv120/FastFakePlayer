@@ -2,9 +2,11 @@ package dev.jiaren.fastfakeplayer.core.storage;
 
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
+import dev.jiaren.fastfakeplayer.api.BotCombatMode;
 import dev.jiaren.fastfakeplayer.api.BotProfileData;
 import dev.jiaren.fastfakeplayer.api.BotSettings;
 import dev.jiaren.fastfakeplayer.api.BotSkin;
+import dev.jiaren.fastfakeplayer.api.BoundContainer;
 
 import java.lang.reflect.Type;
 import java.nio.file.Files;
@@ -18,6 +20,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -29,6 +32,8 @@ public final class SqliteBotStorage implements BotStorage {
     private static final Type ACTIONS_TYPE = new TypeToken<List<BotProfileData.SavedActionEntry>>() { }.getType();
     private static final Type RESTOCK_TYPE = new TypeToken<Map<String, Integer>>() { }.getType();
     private static final Type PATROL_TYPE = new TypeToken<List<BotProfileData.SavedWaypoint>>() { }.getType();
+    private static final Type BOUND_CONTAINERS_TYPE = new TypeToken<List<BoundContainer>>() { }.getType();
+    private static final Type STRING_SET_TYPE = new TypeToken<Set<String>>() { }.getType();
 
     private final Path dbPath;
     private final Gson gson = new Gson();
@@ -85,6 +90,15 @@ public final class SqliteBotStorage implements BotStorage {
                     invulnerable INTEGER NOT NULL,
                     collidable INTEGER NOT NULL,
                     skip_sleep INTEGER NOT NULL,
+                    tool_guard INTEGER NOT NULL DEFAULT 1,
+                    tool_guard_threshold INTEGER NOT NULL DEFAULT 15,
+                    auto_tool INTEGER NOT NULL DEFAULT 1,
+                    auto_store INTEGER NOT NULL DEFAULT 1,
+                    combat_mode TEXT NOT NULL DEFAULT 'none',
+                    protect_villagers INTEGER NOT NULL DEFAULT 1,
+                    protect_iron_golem INTEGER NOT NULL DEFAULT 1,
+                    protect_tamed INTEGER NOT NULL DEFAULT 1,
+                    protect_named_mobs INTEGER NOT NULL DEFAULT 1,
                     inventory_b64 TEXT,
                     armor_b64 TEXT,
                     offhand_b64 TEXT,
@@ -94,7 +108,10 @@ public final class SqliteBotStorage implements BotStorage {
                     actions_json TEXT,
                     restock_json TEXT,
                     patrol_json TEXT,
-                    patrolling INTEGER NOT NULL DEFAULT 0
+                    patrolling INTEGER NOT NULL DEFAULT 0,
+                    bound_containers_json TEXT,
+                    combat_whitelist_json TEXT,
+                    combat_blacklist_json TEXT
                 );
                 """);
             migrateColumnsIfNeeded(st);
@@ -115,6 +132,19 @@ public final class SqliteBotStorage implements BotStorage {
         addColumnIfMissing(st, existing, "restock_json", "TEXT");
         addColumnIfMissing(st, existing, "patrol_json", "TEXT");
         addColumnIfMissing(st, existing, "patrolling", "INTEGER NOT NULL DEFAULT 0");
+        // beta1.2 migrations
+        addColumnIfMissing(st, existing, "tool_guard", "INTEGER NOT NULL DEFAULT 1");
+        addColumnIfMissing(st, existing, "tool_guard_threshold", "INTEGER NOT NULL DEFAULT 15");
+        addColumnIfMissing(st, existing, "auto_tool", "INTEGER NOT NULL DEFAULT 1");
+        addColumnIfMissing(st, existing, "auto_store", "INTEGER NOT NULL DEFAULT 1");
+        addColumnIfMissing(st, existing, "combat_mode", "TEXT NOT NULL DEFAULT 'none'");
+        addColumnIfMissing(st, existing, "protect_villagers", "INTEGER NOT NULL DEFAULT 1");
+        addColumnIfMissing(st, existing, "protect_iron_golem", "INTEGER NOT NULL DEFAULT 1");
+        addColumnIfMissing(st, existing, "protect_tamed", "INTEGER NOT NULL DEFAULT 1");
+        addColumnIfMissing(st, existing, "protect_named_mobs", "INTEGER NOT NULL DEFAULT 1");
+        addColumnIfMissing(st, existing, "bound_containers_json", "TEXT");
+        addColumnIfMissing(st, existing, "combat_whitelist_json", "TEXT");
+        addColumnIfMissing(st, existing, "combat_blacklist_json", "TEXT");
     }
 
     private void addColumnIfMissing(Statement st, Set<String> existing, String column, String definition) throws SQLException {
@@ -145,10 +175,13 @@ public final class SqliteBotStorage implements BotStorage {
                 skin_name, skin_value, skin_signature, skin_fetched_at,
                 resident, keep_online, auto_replenish, container_restock, auto_eat, fish_auto_store,
                 pickup_items, invulnerable, collidable, skip_sleep,
+                tool_guard, tool_guard_threshold, auto_tool, auto_store,
+                combat_mode, protect_villagers, protect_iron_golem, protect_tamed, protect_named_mobs,
                 inventory_b64, armor_b64, offhand_b64,
                 lifespan_minutes, created_at, saved_at,
-                actions_json, restock_json, patrol_json, patrolling
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                actions_json, restock_json, patrol_json, patrolling,
+                bound_containers_json, combat_whitelist_json, combat_blacklist_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(bot_key) DO UPDATE SET
                 bot_uuid=excluded.bot_uuid,
                 bot_name=excluded.bot_name,
@@ -175,6 +208,15 @@ public final class SqliteBotStorage implements BotStorage {
                 invulnerable=excluded.invulnerable,
                 collidable=excluded.collidable,
                 skip_sleep=excluded.skip_sleep,
+                tool_guard=excluded.tool_guard,
+                tool_guard_threshold=excluded.tool_guard_threshold,
+                auto_tool=excluded.auto_tool,
+                auto_store=excluded.auto_store,
+                combat_mode=excluded.combat_mode,
+                protect_villagers=excluded.protect_villagers,
+                protect_iron_golem=excluded.protect_iron_golem,
+                protect_tamed=excluded.protect_tamed,
+                protect_named_mobs=excluded.protect_named_mobs,
                 inventory_b64=excluded.inventory_b64,
                 armor_b64=excluded.armor_b64,
                 offhand_b64=excluded.offhand_b64,
@@ -184,7 +226,10 @@ public final class SqliteBotStorage implements BotStorage {
                 actions_json=excluded.actions_json,
                 restock_json=excluded.restock_json,
                 patrol_json=excluded.patrol_json,
-                patrolling=excluded.patrolling
+                patrolling=excluded.patrolling,
+                bound_containers_json=excluded.bound_containers_json,
+                combat_whitelist_json=excluded.combat_whitelist_json,
+                combat_blacklist_json=excluded.combat_blacklist_json
             """;
 
         BotSkin skin = data.getSkin();
@@ -192,42 +237,55 @@ public final class SqliteBotStorage implements BotStorage {
         String normalizedKey = normalizeKey(data.getKey() != null ? data.getKey() : data.getName());
 
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
-            ps.setString(1, normalizedKey);
-            ps.setString(2, data.getUuid().toString());
-            ps.setString(3, data.getName());
-            ps.setString(4, data.getOwnerUuid() == null ? null : data.getOwnerUuid().toString());
-            ps.setString(5, data.getOwnerName());
-            ps.setString(6, data.getWorldName());
-            ps.setDouble(7, data.getX());
-            ps.setDouble(8, data.getY());
-            ps.setDouble(9, data.getZ());
-            ps.setFloat(10, data.getYaw());
-            ps.setFloat(11, data.getPitch());
-            ps.setInt(12, data.getHeldSlot());
-            ps.setString(13, skin.sourceName());
-            ps.setString(14, skin.textureValue());
-            ps.setString(15, skin.textureSignature());
-            ps.setLong(16, skin.fetchedAtMillis());
-            ps.setInt(17, settings.isResident() ? 1 : 0);
-            ps.setInt(18, settings.isKeepOnline() ? 1 : 0);
-            ps.setInt(19, settings.isAutoReplenish() ? 1 : 0);
-            ps.setInt(20, settings.isContainerRestock() ? 1 : 0);
-            ps.setInt(21, settings.isAutoEat() ? 1 : 0);
-            ps.setInt(22, settings.isFishAutoStore() ? 1 : 0);
-            ps.setInt(23, settings.isPickupItems() ? 1 : 0);
-            ps.setInt(24, settings.isInvulnerable() ? 1 : 0);
-            ps.setInt(25, settings.isCollidable() ? 1 : 0);
-            ps.setInt(26, settings.isSkipSleep() ? 1 : 0);
-            ps.setString(27, data.getInventoryBase64());
-            ps.setString(28, data.getArmorBase64());
-            ps.setString(29, data.getOffhandBase64());
-            ps.setInt(30, data.getLifespanMinutes());
-            ps.setLong(31, data.getCreatedAtMillis());
-            ps.setLong(32, data.getSavedAtMillis());
-            ps.setString(33, gson.toJson(data.getActiveActions()));
-            ps.setString(34, gson.toJson(data.getRestockTargets()));
-            ps.setString(35, gson.toJson(data.getPatrolWaypoints()));
-            ps.setInt(36, data.isPatrolling() ? 1 : 0);
+            int i = 1;
+            ps.setString(i++, normalizedKey);
+            ps.setString(i++, data.getUuid().toString());
+            ps.setString(i++, data.getName());
+            ps.setString(i++, data.getOwnerUuid() == null ? null : data.getOwnerUuid().toString());
+            ps.setString(i++, data.getOwnerName());
+            ps.setString(i++, data.getWorldName());
+            ps.setDouble(i++, data.getX());
+            ps.setDouble(i++, data.getY());
+            ps.setDouble(i++, data.getZ());
+            ps.setFloat(i++, data.getYaw());
+            ps.setFloat(i++, data.getPitch());
+            ps.setInt(i++, data.getHeldSlot());
+            ps.setString(i++, skin.sourceName());
+            ps.setString(i++, skin.textureValue());
+            ps.setString(i++, skin.textureSignature());
+            ps.setLong(i++, skin.fetchedAtMillis());
+            ps.setInt(i++, settings.isResident() ? 1 : 0);
+            ps.setInt(i++, settings.isKeepOnline() ? 1 : 0);
+            ps.setInt(i++, settings.isAutoReplenish() ? 1 : 0);
+            ps.setInt(i++, settings.isContainerRestock() ? 1 : 0);
+            ps.setInt(i++, settings.isAutoEat() ? 1 : 0);
+            ps.setInt(i++, settings.isFishAutoStore() ? 1 : 0);
+            ps.setInt(i++, settings.isPickupItems() ? 1 : 0);
+            ps.setInt(i++, settings.isInvulnerable() ? 1 : 0);
+            ps.setInt(i++, settings.isCollidable() ? 1 : 0);
+            ps.setInt(i++, settings.isSkipSleep() ? 1 : 0);
+            ps.setInt(i++, settings.isToolGuard() ? 1 : 0);
+            ps.setInt(i++, settings.getToolGuardThreshold());
+            ps.setInt(i++, settings.isAutoTool() ? 1 : 0);
+            ps.setInt(i++, settings.isAutoStore() ? 1 : 0);
+            ps.setString(i++, settings.getCombatMode().getId());
+            ps.setInt(i++, settings.isProtectVillagers() ? 1 : 0);
+            ps.setInt(i++, settings.isProtectIronGolem() ? 1 : 0);
+            ps.setInt(i++, settings.isProtectTamed() ? 1 : 0);
+            ps.setInt(i++, settings.isProtectNamedMobs() ? 1 : 0);
+            ps.setString(i++, data.getInventoryBase64());
+            ps.setString(i++, data.getArmorBase64());
+            ps.setString(i++, data.getOffhandBase64());
+            ps.setInt(i++, data.getLifespanMinutes());
+            ps.setLong(i++, data.getCreatedAtMillis());
+            ps.setLong(i++, data.getSavedAtMillis());
+            ps.setString(i++, gson.toJson(data.getActiveActions()));
+            ps.setString(i++, gson.toJson(data.getRestockTargets()));
+            ps.setString(i++, gson.toJson(data.getPatrolWaypoints()));
+            ps.setInt(i++, data.isPatrolling() ? 1 : 0);
+            ps.setString(i++, gson.toJson(data.getBoundContainers()));
+            ps.setString(i++, gson.toJson(data.getCombatWhitelist()));
+            ps.setString(i, gson.toJson(data.getCombatBlacklist()));
             ps.executeUpdate();
         }
     }
@@ -319,6 +377,7 @@ public final class SqliteBotStorage implements BotStorage {
             rs.getLong("skin_fetched_at")
         ));
 
+        BotCombatMode combatMode = BotCombatMode.fromId(rs.getString("combat_mode")).orElse(BotCombatMode.NONE);
         data.setSettings(new BotSettings(
             rs.getInt("resident") == 1,
             rs.getInt("keep_online") == 1,
@@ -329,7 +388,16 @@ public final class SqliteBotStorage implements BotStorage {
             rs.getInt("pickup_items") == 1,
             rs.getInt("invulnerable") == 1,
             rs.getInt("collidable") == 1,
-            rs.getInt("skip_sleep") == 1
+            rs.getInt("skip_sleep") == 1,
+            rs.getInt("tool_guard") == 1,
+            rs.getInt("tool_guard_threshold"),
+            rs.getInt("auto_tool") == 1,
+            rs.getInt("auto_store") == 1,
+            combatMode,
+            rs.getInt("protect_villagers") == 1,
+            rs.getInt("protect_iron_golem") == 1,
+            rs.getInt("protect_tamed") == 1,
+            rs.getInt("protect_named_mobs") == 1
         ));
 
         data.setInventoryBase64(rs.getString("inventory_b64"));
@@ -362,8 +430,31 @@ public final class SqliteBotStorage implements BotStorage {
                 data.setPatrolWaypoints(parsed);
             }
         }
-
         data.setPatrolling(rs.getInt("patrolling") == 1);
+
+        String boundJson = rs.getString("bound_containers_json");
+        if (boundJson != null && !boundJson.isBlank()) {
+            List<BoundContainer> parsed = gson.fromJson(boundJson, BOUND_CONTAINERS_TYPE);
+            if (parsed != null) {
+                data.setBoundContainers(parsed);
+            }
+        }
+
+        String wlJson = rs.getString("combat_whitelist_json");
+        if (wlJson != null && !wlJson.isBlank()) {
+            Set<String> parsed = gson.fromJson(wlJson, STRING_SET_TYPE);
+            if (parsed != null) {
+                data.setCombatWhitelist(new LinkedHashSet<>(parsed));
+            }
+        }
+
+        String blJson = rs.getString("combat_blacklist_json");
+        if (blJson != null && !blJson.isBlank()) {
+            Set<String> parsed = gson.fromJson(blJson, STRING_SET_TYPE);
+            if (parsed != null) {
+                data.setCombatBlacklist(new LinkedHashSet<>(parsed));
+            }
+        }
         return data;
     }
 

@@ -30,6 +30,7 @@ public final class AutoFishService {
     private final NavigationService navigationService;
     private final ContainerRestockService restockService;
     private final Map<UUID, FishSession> sessions = new ConcurrentHashMap<>();
+    private ToolGuardService toolGuardService;
     private InventoryGuiManager guiManager;
     private long currentTick;
 
@@ -45,6 +46,10 @@ public final class AutoFishService {
 
     public void setGuiManager(InventoryGuiManager guiManager) {
         this.guiManager = guiManager;
+    }
+
+    public void setToolGuardService(ToolGuardService toolGuardService) {
+        this.toolGuardService = toolGuardService;
     }
 
     public void handleFishEvent(FakePlayerInstance bot, PlayerFishEvent event) {
@@ -139,6 +144,18 @@ public final class AutoFishService {
             return;
         }
 
+        if (toolGuardService != null) {
+            ToolGuardService.GuardOutcome guard = toolGuardService.checkBeforeAction(bot, BotActionType.FISH);
+            if (guard == ToolGuardService.GuardOutcome.STOP_ACTION) {
+                bot.getMutableActions().remove(BotActionType.FISH);
+                cleanupSession(bot.getUniqueId());
+                return;
+            }
+            if (guard == ToolGuardService.GuardOutcome.WAITING_RESTOCK) {
+                return;
+            }
+        }
+
         if (bot.getBridge().useMainHandItem()) {
             session.castTick = currentTick;
             session.nextCastAllowedTick = currentTick + 10L;
@@ -147,19 +164,25 @@ public final class AutoFishService {
 
     private boolean ensureFishingRodInMainHand(FakePlayerInstance bot) {
         PlayerInventory inv = bot.getBukkitPlayer().getInventory();
-        if (inv.getItemInMainHand().getType() == Material.FISHING_ROD) {
+        boolean guardOn = bot.getSettings().isToolGuard();
+        int threshold = bot.getSettings().getToolGuardThreshold();
+
+        ItemStack main = inv.getItemInMainHand();
+        if (main.getType() == Material.FISHING_ROD && (!guardOn || !ToolGuardService.isLowDurability(main, threshold))) {
             return true;
         }
         for (int slot = 0; slot < 9; slot++) {
             ItemStack item = inv.getItem(slot);
-            if (item != null && item.getType() == Material.FISHING_ROD) {
+            if (item != null && item.getType() == Material.FISHING_ROD
+                && (!guardOn || !ToolGuardService.isLowDurability(item, threshold))) {
                 bot.getBridge().setHeldSlot(slot);
                 return true;
             }
         }
         for (int slot = 9; slot < 36; slot++) {
             ItemStack item = inv.getItem(slot);
-            if (item != null && item.getType() == Material.FISHING_ROD) {
+            if (item != null && item.getType() == Material.FISHING_ROD
+                && (!guardOn || !ToolGuardService.isLowDurability(item, threshold))) {
                 ItemStack prev = inv.getItemInMainHand().clone();
                 ItemStack rod = item.clone();
                 inv.setItem(slot, prev.getType().isAir() ? null : prev);
@@ -170,7 +193,7 @@ public final class AutoFishService {
                 return true;
             }
         }
-        return false;
+        return main.getType() == Material.FISHING_ROD;
     }
 
     private boolean checkAutoStoreLoot(FakePlayerInstance bot) {

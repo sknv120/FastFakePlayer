@@ -6,17 +6,22 @@ import dev.jiaren.fastfakeplayer.core.bot.AutoEatService;
 import dev.jiaren.fastfakeplayer.core.bot.AutoFishService;
 import dev.jiaren.fastfakeplayer.core.bot.AutoReplenishService;
 import dev.jiaren.fastfakeplayer.core.bot.BotManager;
+import dev.jiaren.fastfakeplayer.core.bot.CombatService;
 import dev.jiaren.fastfakeplayer.core.bot.InventoryGuiManager;
 import dev.jiaren.fastfakeplayer.core.bot.TabDisplayService;
+import dev.jiaren.fastfakeplayer.core.bot.ToolGuardService;
 import dev.jiaren.fastfakeplayer.core.command.FastFakePlayerCommands;
 import dev.jiaren.fastfakeplayer.core.compat.LoginPluginCompat;
 import dev.jiaren.fastfakeplayer.core.compat.PlaceholderApiHook;
 import dev.jiaren.fastfakeplayer.core.config.MessageService;
 import dev.jiaren.fastfakeplayer.core.config.PluginConfig;
 import dev.jiaren.fastfakeplayer.core.gui.BotMenuGuiManager;
+import dev.jiaren.fastfakeplayer.core.gui.ChatInputManager;
 import dev.jiaren.fastfakeplayer.core.listener.FakePlayerListener;
+import dev.jiaren.fastfakeplayer.core.nav.FollowService;
 import dev.jiaren.fastfakeplayer.core.nav.NavigationService;
 import dev.jiaren.fastfakeplayer.core.nms.NmsVersionRouter;
+import dev.jiaren.fastfakeplayer.core.restock.ContainerBindManager;
 import dev.jiaren.fastfakeplayer.core.restock.ContainerRestockService;
 import dev.jiaren.fastfakeplayer.core.skin.SkinService;
 import dev.jiaren.fastfakeplayer.core.storage.BotStorage;
@@ -68,20 +73,27 @@ public final class FastFakePlayerPlugin extends JavaPlugin {
 
         TabDisplayService tabDisplayService = new TabDisplayService(pluginConfig, messageService, papiHook);
         NavigationService navigationService = new NavigationService(pluginConfig);
+        FollowService followService = new FollowService(pluginConfig, navigationService);
         ContainerRestockService restockService = new ContainerRestockService(pluginConfig, navigationService);
+        ContainerBindManager bindManager = new ContainerBindManager(pluginConfig, messageService);
+        ChatInputManager chatInputManager = new ChatInputManager(this, messageService);
+        ToolGuardService toolGuardService = new ToolGuardService(pluginConfig, messageService, restockService);
+        CombatService combatService = new CombatService(pluginConfig);
         AutoEatService autoEatService = new AutoEatService(pluginConfig, navigationService);
         AutoFishService autoFishService = new AutoFishService(pluginConfig, navigationService, restockService);
+        autoFishService.setToolGuardService(toolGuardService);
 
         AutoReplenishService autoReplenishService = new AutoReplenishService();
         ActionEngine actionEngine = new ActionEngine(autoReplenishService);
-        actionEngine.bindServices(autoEatService, autoFishService);
+        actionEngine.bindServices(autoEatService, autoFishService, toolGuardService, combatService);
 
         this.guiManager = new InventoryGuiManager(this, messageService);
         restockService.setGuiManager(guiManager);
+        toolGuardService.setGuiManager(guiManager);
         autoEatService.setGuiManager(guiManager);
         autoFishService.setGuiManager(guiManager);
         actionEngine.setGuiManager(guiManager);
-        this.menuGuiManager = new BotMenuGuiManager(pluginConfig, messageService, guiManager);
+        this.menuGuiManager = new BotMenuGuiManager(pluginConfig, messageService, guiManager, bindManager, chatInputManager);
 
         this.botManager = new BotManager(
             this,
@@ -97,7 +109,10 @@ public final class FastFakePlayerPlugin extends JavaPlugin {
             navigationService,
             restockService,
             autoEatService,
-            autoFishService
+            autoFishService,
+            toolGuardService,
+            combatService,
+            followService
         );
         this.guiManager.setBotManager(botManager);
         this.menuGuiManager.setBotManager(botManager);
@@ -105,11 +120,11 @@ public final class FastFakePlayerPlugin extends JavaPlugin {
         this.papiHook.registerIfAvailable(this, pluginConfig, botManager);
 
         Bukkit.getPluginManager().registerEvents(
-            new FakePlayerListener(this, pluginConfig, messageService, botManager, guiManager, menuGuiManager, autoFishService),
+            new FakePlayerListener(this, pluginConfig, messageService, botManager, guiManager, menuGuiManager, autoFishService, bindManager, chatInputManager),
             this
         );
 
-        this.commands = new FastFakePlayerCommands(this, pluginConfig, botManager, guiManager, menuGuiManager, messageService);
+        this.commands = new FastFakePlayerCommands(this, pluginConfig, botManager, guiManager, menuGuiManager, bindManager, messageService);
         this.commands.register();
 
         this.botManager.startTasks();

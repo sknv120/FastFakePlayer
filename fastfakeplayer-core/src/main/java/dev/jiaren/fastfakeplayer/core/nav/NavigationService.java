@@ -18,6 +18,7 @@ public final class NavigationService {
     public enum NavKind {
         GOTO("寻路中"),
         PATROL("巡逻中"),
+        FOLLOW("跟随中"),
         RESTOCK_TO_CONTAINER("容器补货中"),
         RESTOCK_RETURN("补货返岗中"),
         STORE_TO_CONTAINER("自动存箱中"),
@@ -106,6 +107,16 @@ public final class NavigationService {
 
     public boolean isNavigating(UUID botUuid) {
         return activeTasks.containsKey(botUuid);
+    }
+
+    public boolean isKind(UUID botUuid, NavKind kind) {
+        ActiveNavTask task = activeTasks.get(botUuid);
+        return task != null && task.kind == kind;
+    }
+
+    public Location getActiveGoal(UUID botUuid) {
+        ActiveNavTask task = activeTasks.get(botUuid);
+        return task == null ? null : task.finalGoal;
     }
 
     public boolean isBusyWithLogistics(UUID botUuid) {

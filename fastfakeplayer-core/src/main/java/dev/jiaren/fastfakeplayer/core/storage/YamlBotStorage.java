@@ -1,8 +1,10 @@
 package dev.jiaren.fastfakeplayer.core.storage;
 
+import dev.jiaren.fastfakeplayer.api.BotCombatMode;
 import dev.jiaren.fastfakeplayer.api.BotProfileData;
 import dev.jiaren.fastfakeplayer.api.BotSettings;
 import dev.jiaren.fastfakeplayer.api.BotSkin;
+import dev.jiaren.fastfakeplayer.api.BoundContainer;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 
@@ -13,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -78,6 +81,15 @@ public final class YamlBotStorage implements BotStorage {
         yml.set("settings.invulnerable", s.isInvulnerable());
         yml.set("settings.collidable", s.isCollidable());
         yml.set("settings.skip-sleep", s.isSkipSleep());
+        yml.set("settings.tool-guard", s.isToolGuard());
+        yml.set("settings.tool-guard-threshold", s.getToolGuardThreshold());
+        yml.set("settings.auto-tool", s.isAutoTool());
+        yml.set("settings.auto-store", s.isAutoStore());
+        yml.set("settings.combat-mode", s.getCombatMode().getId());
+        yml.set("settings.protect-villagers", s.isProtectVillagers());
+        yml.set("settings.protect-iron-golem", s.isProtectIronGolem());
+        yml.set("settings.protect-tamed", s.isProtectTamed());
+        yml.set("settings.protect-named-mobs", s.isProtectNamedMobs());
 
         yml.set("inventory.main", data.getInventoryBase64());
         yml.set("inventory.armor", data.getArmorBase64());
@@ -109,6 +121,20 @@ public final class YamlBotStorage implements BotStorage {
         }
         yml.set("patrol.waypoints", patrolMaps);
         yml.set("patrol.enabled", data.isPatrolling());
+
+        List<Map<String, Object>> boundMaps = new ArrayList<>();
+        for (BoundContainer bc : data.getBoundContainers()) {
+            boundMaps.add(Map.of(
+                "world", bc.worldName(),
+                "x", bc.x(),
+                "y", bc.y(),
+                "z", bc.z(),
+                "role", bc.role().getId()
+            ));
+        }
+        yml.set("bound-containers", boundMaps);
+        yml.set("combat.whitelist", new ArrayList<>(data.getCombatWhitelist()));
+        yml.set("combat.blacklist", new ArrayList<>(data.getCombatBlacklist()));
 
         Path target = directory.resolve(key + ".yml");
         Path temp = directory.resolve(key + ".yml.tmp");
@@ -217,7 +243,16 @@ public final class YamlBotStorage implements BotStorage {
                     sec.getBoolean("pickup-items", true),
                     sec.getBoolean("invulnerable", false),
                     sec.getBoolean("collidable", true),
-                    sec.getBoolean("skip-sleep", true)
+                    sec.getBoolean("skip-sleep", true),
+                    sec.getBoolean("tool-guard", true),
+                    sec.getInt("tool-guard-threshold", 15),
+                    sec.getBoolean("auto-tool", true),
+                    sec.getBoolean("auto-store", true),
+                    BotCombatMode.fromId(sec.getString("combat-mode", "none")).orElse(BotCombatMode.NONE),
+                    sec.getBoolean("protect-villagers", true),
+                    sec.getBoolean("protect-iron-golem", true),
+                    sec.getBoolean("protect-tamed", true),
+                    sec.getBoolean("protect-named-mobs", true)
                 ));
             }
 
@@ -271,6 +306,24 @@ public final class YamlBotStorage implements BotStorage {
             }
             data.setPatrolWaypoints(waypoints);
             data.setPatrolling(yml.getBoolean("patrol.enabled", false));
+
+            List<BoundContainer> bound = new ArrayList<>();
+            for (Map<?, ?> bMap : yml.getMapList("bound-containers")) {
+                Object worldObj = bMap.get("world");
+                Object xObj = bMap.get("x");
+                Object yObj = bMap.get("y");
+                Object zObj = bMap.get("z");
+                Object roleObj = bMap.get("role");
+                if (worldObj != null && xObj instanceof Number xn && yObj instanceof Number yn && zObj instanceof Number zn) {
+                    BoundContainer.Role role = roleObj == null
+                        ? BoundContainer.Role.BOTH
+                        : BoundContainer.Role.fromId(roleObj.toString()).orElse(BoundContainer.Role.BOTH);
+                    bound.add(new BoundContainer(worldObj.toString(), xn.intValue(), yn.intValue(), zn.intValue(), role));
+                }
+            }
+            data.setBoundContainers(bound);
+            data.setCombatWhitelist(new LinkedHashSet<>(yml.getStringList("combat.whitelist")));
+            data.setCombatBlacklist(new LinkedHashSet<>(yml.getStringList("combat.blacklist")));
             return data;
         } catch (Exception e) {
             if (logger != null) {

@@ -7,6 +7,7 @@ import dev.jiaren.fastfakeplayer.api.BotMoveDirection;
 import dev.jiaren.fastfakeplayer.api.BotProfileData;
 import dev.jiaren.fastfakeplayer.api.BotSettings;
 import dev.jiaren.fastfakeplayer.api.BotSkin;
+import dev.jiaren.fastfakeplayer.api.BoundContainer;
 import dev.jiaren.fastfakeplayer.api.FakePlayerHandle;
 import dev.jiaren.fastfakeplayer.api.NmsBotBridge;
 import dev.jiaren.fastfakeplayer.core.storage.InventorySerializer;
@@ -14,6 +15,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
@@ -21,6 +23,7 @@ import org.bukkit.inventory.PlayerInventory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -44,6 +47,9 @@ public final class FakePlayerInstance implements FakePlayerHandle {
     private final Map<BotActionType, BotActionState> activeActions = new ConcurrentHashMap<>();
     private final Map<Material, Integer> restockTargets = new ConcurrentHashMap<>();
     private final List<Location> patrolWaypoints = new CopyOnWriteArrayList<>();
+    private final List<BoundContainer> boundContainers = new CopyOnWriteArrayList<>();
+    private final Set<EntityType> combatWhitelist = ConcurrentHashMap.newKeySet();
+    private final Set<EntityType> combatBlacklist = ConcurrentHashMap.newKeySet();
     private final Set<PauseReason> pauseReasons = ConcurrentHashMap.newKeySet();
     private final long createdAtMillis;
     private final int lifespanMinutes;
@@ -157,6 +163,74 @@ public final class FakePlayerInstance implements FakePlayerHandle {
 
     public List<Location> getPatrolWaypoints() {
         return patrolWaypoints;
+    }
+
+    public List<BoundContainer> getBoundContainers() {
+        return boundContainers;
+    }
+
+    public boolean bindContainer(BoundContainer container, int maxLimit) {
+        if (container == null) {
+            return false;
+        }
+        for (int i = 0; i < boundContainers.size(); i++) {
+            BoundContainer existing = boundContainers.get(i);
+            if (existing.sameBlock(container.worldName(), container.x(), container.y(), container.z())) {
+                boundContainers.set(i, container);
+                return true;
+            }
+        }
+        if (boundContainers.size() >= maxLimit) {
+            return false;
+        }
+        boundContainers.add(container);
+        return true;
+    }
+
+    public boolean unbindContainer(String worldName, int x, int y, int z) {
+        return boundContainers.removeIf(c -> c.sameBlock(worldName, x, y, z));
+    }
+
+    public boolean unbindContainerByIndex(int zeroBasedIndex) {
+        if (zeroBasedIndex < 0 || zeroBasedIndex >= boundContainers.size()) {
+            return false;
+        }
+        boundContainers.remove(zeroBasedIndex);
+        return true;
+    }
+
+    public void clearBoundContainers() {
+        boundContainers.clear();
+    }
+
+    public Set<EntityType> getCombatWhitelist() {
+        return combatWhitelist;
+    }
+
+    public Set<EntityType> getCombatBlacklist() {
+        return combatBlacklist;
+    }
+
+    public boolean toggleCombatWhitelist(EntityType type) {
+        if (type == null) {
+            return false;
+        }
+        if (combatWhitelist.remove(type)) {
+            return false;
+        }
+        combatWhitelist.add(type);
+        return true;
+    }
+
+    public boolean toggleCombatBlacklist(EntityType type) {
+        if (type == null) {
+            return false;
+        }
+        if (combatBlacklist.remove(type)) {
+            return false;
+        }
+        combatBlacklist.add(type);
+        return true;
     }
 
     public void addPatrolWaypoint(Location location) {
@@ -309,6 +383,24 @@ public final class FakePlayerInstance implements FakePlayerHandle {
             }
         }
         this.patrolling = data.isPatrolling() && !patrolWaypoints.isEmpty();
+
+        boundContainers.clear();
+        boundContainers.addAll(data.getBoundContainers());
+
+        combatWhitelist.clear();
+        for (String name : data.getCombatWhitelist()) {
+            try {
+                combatWhitelist.add(EntityType.valueOf(name.trim().toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        combatBlacklist.clear();
+        for (String name : data.getCombatBlacklist()) {
+            try {
+                combatBlacklist.add(EntityType.valueOf(name.trim().toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
     }
 
     public BotProfileData toProfileData() {
@@ -379,6 +471,19 @@ public final class FakePlayerInstance implements FakePlayerHandle {
         }
         data.setPatrolWaypoints(savedWaypoints);
         data.setPatrolling(patrolling);
+        data.setBoundContainers(new ArrayList<>(boundContainers));
+
+        Set<String> wl = new LinkedHashSet<>();
+        for (EntityType type : combatWhitelist) {
+            wl.add(type.name());
+        }
+        data.setCombatWhitelist(wl);
+
+        Set<String> bl = new LinkedHashSet<>();
+        for (EntityType type : combatBlacklist) {
+            bl.add(type.name());
+        }
+        data.setCombatBlacklist(bl);
         return data;
     }
 }

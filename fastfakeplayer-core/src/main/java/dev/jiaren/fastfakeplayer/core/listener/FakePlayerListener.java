@@ -7,6 +7,9 @@ import dev.jiaren.fastfakeplayer.core.bot.InventoryGuiManager;
 import dev.jiaren.fastfakeplayer.core.config.MessageService;
 import dev.jiaren.fastfakeplayer.core.config.PluginConfig;
 import dev.jiaren.fastfakeplayer.core.gui.BotMenuGuiManager;
+import dev.jiaren.fastfakeplayer.core.gui.ChatInputManager;
+import dev.jiaren.fastfakeplayer.core.restock.ContainerBindManager;
+import io.papermc.paper.event.player.AsyncChatEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
@@ -22,6 +25,7 @@ import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerFishEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -36,6 +40,8 @@ public final class FakePlayerListener implements Listener {
     private final InventoryGuiManager guiManager;
     private final BotMenuGuiManager menuGuiManager;
     private final AutoFishService autoFishService;
+    private final ContainerBindManager bindManager;
+    private final ChatInputManager chatInputManager;
 
     public FakePlayerListener(
         JavaPlugin plugin,
@@ -44,7 +50,9 @@ public final class FakePlayerListener implements Listener {
         BotManager botManager,
         InventoryGuiManager guiManager,
         BotMenuGuiManager menuGuiManager,
-        AutoFishService autoFishService
+        AutoFishService autoFishService,
+        ContainerBindManager bindManager,
+        ChatInputManager chatInputManager
     ) {
         this.plugin = plugin;
         this.config = config;
@@ -53,6 +61,8 @@ public final class FakePlayerListener implements Listener {
         this.guiManager = guiManager;
         this.menuGuiManager = menuGuiManager;
         this.autoFishService = autoFishService;
+        this.bindManager = bindManager;
+        this.chatInputManager = chatInputManager;
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -94,11 +104,31 @@ public final class FakePlayerListener implements Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBlockInteract(PlayerInteractEvent event) {
+        if (bindManager != null) {
+            bindManager.handleInteract(event, botManager);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onAsyncChat(AsyncChatEvent event) {
+        if (chatInputManager != null) {
+            chatInputManager.handleAsyncChat(event, botManager, bindManager);
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onOwnerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
         if (botManager.isFakePlayer(player.getUniqueId())) {
             return;
+        }
+        if (bindManager != null) {
+            bindManager.clearPlayer(player.getUniqueId());
+        }
+        if (chatInputManager != null) {
+            chatInputManager.clearPlayer(player.getUniqueId());
         }
         botManager.handleOwnerQuit(player.getUniqueId());
     }

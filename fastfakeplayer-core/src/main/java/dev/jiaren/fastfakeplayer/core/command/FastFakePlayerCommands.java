@@ -2,16 +2,20 @@ package dev.jiaren.fastfakeplayer.core.command;
 
 import dev.jiaren.fastfakeplayer.api.BotActionMode;
 import dev.jiaren.fastfakeplayer.api.BotActionType;
+import dev.jiaren.fastfakeplayer.api.BotCombatMode;
 import dev.jiaren.fastfakeplayer.api.BotMoveDirection;
 import dev.jiaren.fastfakeplayer.api.BotProfileData;
 import dev.jiaren.fastfakeplayer.api.BotSettings;
+import dev.jiaren.fastfakeplayer.api.BoundContainer;
 import dev.jiaren.fastfakeplayer.core.FastFakePlayerPlugin;
 import dev.jiaren.fastfakeplayer.core.bot.BotManager;
+import dev.jiaren.fastfakeplayer.core.bot.CombatService;
 import dev.jiaren.fastfakeplayer.core.bot.FakePlayerInstance;
 import dev.jiaren.fastfakeplayer.core.bot.InventoryGuiManager;
 import dev.jiaren.fastfakeplayer.core.config.MessageService;
 import dev.jiaren.fastfakeplayer.core.config.PluginConfig;
 import dev.jiaren.fastfakeplayer.core.gui.BotMenuGuiManager;
+import dev.jiaren.fastfakeplayer.core.restock.ContainerBindManager;
 import dev.jorel.commandapi.CommandAPI;
 import dev.jorel.commandapi.CommandAPICommand;
 import dev.jorel.commandapi.arguments.Argument;
@@ -30,6 +34,7 @@ import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Vehicle;
 import org.bukkit.inventory.ItemStack;
@@ -50,6 +55,7 @@ public final class FastFakePlayerCommands {
     private final BotManager botManager;
     private final InventoryGuiManager guiManager;
     private final BotMenuGuiManager menuGuiManager;
+    private final ContainerBindManager bindManager;
     private final MessageService messages;
 
     public FastFakePlayerCommands(
@@ -58,6 +64,7 @@ public final class FastFakePlayerCommands {
         BotManager botManager,
         InventoryGuiManager guiManager,
         BotMenuGuiManager menuGuiManager,
+        ContainerBindManager bindManager,
         MessageService messages
     ) {
         this.plugin = plugin;
@@ -65,6 +72,7 @@ public final class FastFakePlayerCommands {
         this.botManager = botManager;
         this.guiManager = guiManager;
         this.menuGuiManager = menuGuiManager;
+        this.bindManager = bindManager;
         this.messages = messages;
     }
 
@@ -92,11 +100,17 @@ public final class FastFakePlayerCommands {
             .withSubcommand(buildMoveCommand())
             .withSubcommand(buildGotoHereCommand())
             .withSubcommand(buildGotoLocationCommand())
+            .withSubcommand(buildFollowCommand())
             .withSubcommand(buildPatrolCommand())
             .withSubcommand(buildRestockCommand())
+            .withSubcommand(buildRestockBindCommand())
+            .withSubcommand(buildRestockUnbindCommand())
+            .withSubcommand(buildCombatModeCommand())
+            .withSubcommand(buildCombatFilterCommand())
             .withSubcommand(buildMountCommand())
             .withSubcommand(buildDismountCommand())
             .withSubcommand(buildConfigCommand())
+            .withSubcommand(buildConfigThresholdCommand())
             .withSubcommand(buildSaveCommand())
             .withSubcommand(buildLoadCommand())
             .withSubcommand(buildReloadCommand())
@@ -282,7 +296,8 @@ public final class FastFakePlayerCommands {
                         + "<gray>拥有者:</gray> <white><owner></white> <dark_gray>|</dark_gray> <gray>皮肤:</gray> <yellow><skin></yellow> <dark_gray>|</dark_gray> <gray>状态:</gray> <gold><task></gold>\n"
                         + "<gray>位置:</gray> <white><world> <x>, <y>, <z></white> <dark_gray>|</dark_gray> <gray>朝向:</gray> <white><yaw>/<pitch></white>\n"
                         + "<gray>属性:</gray> <green>HP <hp></green> <dark_gray>|</dark_gray> <gold>饱食 <food></gold> <dark_gray>|</dark_gray> <aqua>槽位 <slot></aqua>\n"
-                        + "<gray>动作:</gray> <yellow><actions></yellow> <dark_gray>|</dark_gray> <gray>补货模板:</gray> <yellow><restockCount>种</yellow> <dark_gray>|</dark_gray> <gray>巡逻点:</gray> <yellow><patrolCount>个</yellow>\n"
+                        + "<gray>动作:</gray> <yellow><actions></yellow> <dark_gray>|</dark_gray> <gray>补货模板:</gray> <yellow><restockCount>种</yellow> <dark_gray>|</dark_gray> <gray>绑定箱:</gray> <yellow><boundCount>个</yellow> <dark_gray>|</dark_gray> <gray>巡逻点:</gray> <yellow><patrolCount>个</yellow>\n"
+                        + "<gray>战斗/防爆:</gray> <gold>combat=<combat></gold> <dark_gray>|</dark_gray> <aqua>tool_guard=<tg>(阈值<tgVal>)</aqua> <dark_gray>|</dark_gray> <green>auto_tool=<at></green> <dark_gray>|</dark_gray> <yellow>auto_store=<as></yellow>\n"
                         + "<gray>配置:</gray> <white>resident=<res>, keep=<keep>, replenish=<rep>, restock=<rst>, auto_eat=<eat>, fish_store=<fst>, pickup=<pick>, invul=<inv>, collide=<col>, skip_sleep=<sleep></white>",
                     Map.ofEntries(
                         Map.entry("name", bot.getName()),
@@ -300,7 +315,13 @@ public final class FastFakePlayerCommands {
                         Map.entry("slot", String.valueOf(bp.getInventory().getHeldItemSlot())),
                         Map.entry("actions", actionList),
                         Map.entry("restockCount", String.valueOf(bot.getRestockTargets().size())),
+                        Map.entry("boundCount", String.valueOf(bot.getBoundContainers().size())),
                         Map.entry("patrolCount", String.valueOf(bot.getPatrolWaypoints().size())),
+                        Map.entry("combat", s.getCombatMode().getDisplayName()),
+                        Map.entry("tg", String.valueOf(s.isToolGuard())),
+                        Map.entry("tgVal", String.valueOf(s.getToolGuardThreshold())),
+                        Map.entry("at", String.valueOf(s.isAutoTool())),
+                        Map.entry("as", String.valueOf(s.isAutoStore())),
                         Map.entry("res", String.valueOf(s.isResident())),
                         Map.entry("keep", String.valueOf(s.isKeepOnline())),
                         Map.entry("rep", String.valueOf(s.isAutoReplenish())),
@@ -644,6 +665,56 @@ public final class FastFakePlayerCommands {
         ));
     }
 
+    private CommandAPICommand buildFollowCommand() {
+        Argument<String> targetArg = new StringArgument("target")
+            .replaceSuggestions(ArgumentSuggestions.strings(info -> {
+                List<String> suggestions = new java.util.ArrayList<>();
+                suggestions.add("stop");
+                for (Player online : Bukkit.getOnlinePlayers()) {
+                    if (!botManager.isFakePlayer(online.getUniqueId())) {
+                        suggestions.add(online.getName());
+                    }
+                }
+                return suggestions.toArray(String[]::new);
+            }));
+
+        return new CommandAPICommand("follow")
+            .withPermission("fastfakeplayer.nav")
+            .withArguments(onlineBotArgument("bot"))
+            .withOptionalArguments(targetArg)
+            .executes((sender, args) -> {
+                FakePlayerInstance bot = resolveManagedBot(sender, (String) args.get("bot"));
+                if (bot == null) {
+                    return;
+                }
+                Optional<String> targetOpt = args.getOptional("target").map(String.class::cast);
+                if (targetOpt.isPresent() && "stop".equalsIgnoreCase(targetOpt.get())) {
+                    botManager.stopFollowing(bot);
+                    messages.send(sender, "info.follow-stopped", Map.of("name", bot.getName()));
+                    return;
+                }
+                Player target;
+                if (targetOpt.isPresent()) {
+                    target = Bukkit.getPlayerExact(targetOpt.get());
+                    if (target == null) {
+                        messages.send(sender, "error.player-not-found", Map.of("player", targetOpt.get()));
+                        return;
+                    }
+                } else {
+                    if (!(sender instanceof Player p)) {
+                        messages.send(sender, "error.player-only");
+                        return;
+                    }
+                    target = p;
+                }
+                botManager.startFollowing(bot, target);
+                messages.send(sender, "info.follow-started", Map.of(
+                    "name", bot.getName(),
+                    "target", target.getName()
+                ));
+            });
+    }
+
     private CommandAPICommand buildPatrolCommand() {
         return new CommandAPICommand("patrol")
             .withPermission("fastfakeplayer.nav")
@@ -725,7 +796,7 @@ public final class FastFakePlayerCommands {
             .withPermission("fastfakeplayer.restock")
             .withArguments(
                 onlineBotArgument("bot"),
-                new MultiLiteralArgument("op", "menu", "now", "addhand", "clear")
+                new MultiLiteralArgument("op", "menu", "now", "addhand", "clear", "list")
             )
             .withOptionalArguments(new IntegerArgument("amount", 1, 2304))
             .executes((sender, args) -> {
@@ -781,6 +852,170 @@ public final class FastFakePlayerCommands {
                     case "clear" -> {
                         bot.getRestockTargets().clear();
                         messages.send(sender, "info.restock-removed", Map.of("name", bot.getName(), "item", "ALL"));
+                    }
+                    case "list" -> {
+                        List<BoundContainer> bound = bot.getBoundContainers();
+                        if (bound.isEmpty()) {
+                            sender.sendMessage(messages.parse("<gray>假人 <aqua>" + bot.getName() + "</aqua> 尚未绑定任何专属容器（使用 <yellow>/ffp restock " + bot.getName() + " bind</yellow> 绑定）。</gray>", Map.of()));
+                            return;
+                        }
+                        StringBuilder sb = new StringBuilder("<aqua>已绑定专属容器 (" + bound.size() + "/" + config.getRestockMaxBoundContainers() + "):</aqua>");
+                        for (int i = 0; i < bound.size(); i++) {
+                            BoundContainer bc = bound.get(i);
+                            sb.append("\n<gray>#").append(i + 1).append("</gray> <yellow>").append(bc.formatCoords())
+                                .append("</yellow> <dark_gray>|</dark_gray> <gold>").append(bc.role().getDisplayName()).append("</gold>");
+                        }
+                        sender.sendMessage(messages.parse(sb.toString(), Map.of()));
+                    }
+                    default -> {
+                    }
+                }
+            });
+    }
+
+    private CommandAPICommand buildRestockBindCommand() {
+        return new CommandAPICommand("restock")
+            .withPermission("fastfakeplayer.restock")
+            .withArguments(
+                onlineBotArgument("bot"),
+                new MultiLiteralArgument("op", "bind")
+            )
+            .withOptionalArguments(new MultiLiteralArgument("role", "both", "supply", "deposit"))
+            .executesPlayer((player, args) -> {
+                FakePlayerInstance bot = resolveManagedBot(player, (String) args.get("bot"));
+                if (bot == null) {
+                    return;
+                }
+                String roleRaw = args.getOptional("role").map(String.class::cast).orElse("both");
+                BoundContainer.Role role = BoundContainer.Role.fromId(roleRaw).orElse(BoundContainer.Role.BOTH);
+                bindManager.startSession(player, bot, role);
+            });
+    }
+
+    private CommandAPICommand buildRestockUnbindCommand() {
+        return new CommandAPICommand("restock")
+            .withPermission("fastfakeplayer.restock")
+            .withArguments(
+                onlineBotArgument("bot"),
+                new MultiLiteralArgument("op", "unbind"),
+                new StringArgument("target")
+            )
+            .executes((sender, args) -> {
+                FakePlayerInstance bot = resolveManagedBot(sender, (String) args.get("bot"));
+                if (bot == null) {
+                    return;
+                }
+                String target = (String) args.get("target");
+                if ("all".equalsIgnoreCase(target)) {
+                    bot.clearBoundContainers();
+                    messages.send(sender, "info.unbind-all", Map.of("name", bot.getName()));
+                    return;
+                }
+                try {
+                    int idx = Integer.parseInt(target) - 1;
+                    if (idx >= 0 && idx < bot.getBoundContainers().size()) {
+                        BoundContainer removed = bot.getBoundContainers().get(idx);
+                        bot.unbindContainerByIndex(idx);
+                        messages.send(sender, "info.unbind-success", Map.of(
+                            "name", bot.getName(),
+                            "coords", removed.formatCoords()
+                        ));
+                    } else {
+                        messages.send(sender, "error.invalid-number", Map.of(
+                            "min", "1",
+                            "max", String.valueOf(Math.max(1, bot.getBoundContainers().size()))
+                        ));
+                    }
+                } catch (NumberFormatException e) {
+                    messages.send(sender, "error.invalid-number", Map.of(
+                        "min", "1",
+                        "max", String.valueOf(Math.max(1, bot.getBoundContainers().size()))
+                    ));
+                }
+            });
+    }
+
+    private CommandAPICommand buildCombatModeCommand() {
+        return new CommandAPICommand("combat")
+            .withPermission("fastfakeplayer.action")
+            .withArguments(
+                onlineBotArgument("bot"),
+                new MultiLiteralArgument("mode", "menu", "none", "hostile", "animals", "all_mobs", "whitelist")
+            )
+            .executes((sender, args) -> {
+                FakePlayerInstance bot = resolveManagedBot(sender, (String) args.get("bot"));
+                if (bot == null) {
+                    return;
+                }
+                String modeRaw = (String) args.get("mode");
+                if ("menu".equalsIgnoreCase(modeRaw)) {
+                    if (!(sender instanceof Player player)) {
+                        messages.send(sender, "error.player-only");
+                        return;
+                    }
+                    menuGuiManager.openCombatConfig(player, bot);
+                    return;
+                }
+                Optional<BotCombatMode> parsed = BotCombatMode.fromId(modeRaw);
+                if (parsed.isEmpty()) {
+                    messages.send(sender, "error.invalid-combat-mode", Map.of("mode", modeRaw));
+                    return;
+                }
+                bot.getSettings().setCombatMode(parsed.get());
+                messages.send(sender, "info.combat-mode-updated", Map.of(
+                    "name", bot.getName(),
+                    "mode", parsed.get().getDisplayName()
+                ));
+            });
+    }
+
+    private CommandAPICommand buildCombatFilterCommand() {
+        return new CommandAPICommand("combat")
+            .withPermission("fastfakeplayer.action")
+            .withArguments(
+                onlineBotArgument("bot"),
+                new MultiLiteralArgument("list", "whitelist", "blacklist"),
+                new MultiLiteralArgument("op", "add", "remove", "clear", "list")
+            )
+            .withOptionalArguments(new StringArgument("entity"))
+            .executes((sender, args) -> {
+                FakePlayerInstance bot = resolveManagedBot(sender, (String) args.get("bot"));
+                if (bot == null) {
+                    return;
+                }
+                boolean isWhitelist = "whitelist".equalsIgnoreCase((String) args.get("list"));
+                String listLabel = isWhitelist ? "白名单" : "黑名单";
+                String op = ((String) args.get("op")).toLowerCase(Locale.ROOT);
+                java.util.Set<EntityType> targetSet = isWhitelist ? bot.getCombatWhitelist() : bot.getCombatBlacklist();
+
+                switch (op) {
+                    case "clear" -> {
+                        targetSet.clear();
+                        messages.send(sender, "info.combat-filter-cleared", Map.of("name", bot.getName(), "list", listLabel));
+                    }
+                    case "list" -> {
+                        String joined = targetSet.isEmpty()
+                            ? "空"
+                            : targetSet.stream().map(Enum::name).sorted().collect(Collectors.joining(", "));
+                        sender.sendMessage(messages.parse("<aqua>假人 " + bot.getName() + " 战斗" + listLabel + ":</aqua> <yellow>" + joined + "</yellow>", Map.of()));
+                    }
+                    case "add", "remove" -> {
+                        String entityRaw = args.getOptional("entity").map(String.class::cast).orElse("");
+                        Optional<EntityType> parsed = CombatService.parseEntityType(entityRaw);
+                        if (parsed.isEmpty()) {
+                            messages.send(sender, "error.invalid-entity-type", Map.of("input", entityRaw));
+                            return;
+                        }
+                        if ("add".equals(op)) {
+                            targetSet.add(parsed.get());
+                        } else {
+                            targetSet.remove(parsed.get());
+                        }
+                        messages.send(sender, "info.combat-filter-updated", Map.of(
+                            "name", bot.getName(),
+                            "list", listLabel,
+                            "entities", parsed.get().name()
+                        ));
                     }
                     default -> {
                     }
@@ -839,7 +1074,9 @@ public final class FastFakePlayerCommands {
                     "option",
                     "resident", "keep_online", "auto_replenish", "container_restock",
                     "auto_eat", "fish_auto_store", "pickup_items", "invulnerable",
-                    "collidable", "skip_sleep"
+                    "collidable", "skip_sleep",
+                    "tool_guard", "auto_tool", "auto_store",
+                    "protect_villagers", "protect_iron_golem", "protect_tamed", "protect_named_mobs"
                 ),
                 new BooleanArgument("value")
             )
@@ -872,6 +1109,13 @@ public final class FastFakePlayerCommands {
                     case "invulnerable" -> settings.setInvulnerable(value);
                     case "collidable" -> settings.setCollidable(value);
                     case "skip_sleep" -> settings.setSkipSleep(value);
+                    case "tool_guard" -> settings.setToolGuard(value);
+                    case "auto_tool" -> settings.setAutoTool(value);
+                    case "auto_store" -> settings.setAutoStore(value);
+                    case "protect_villagers" -> settings.setProtectVillagers(value);
+                    case "protect_iron_golem" -> settings.setProtectIronGolem(value);
+                    case "protect_tamed" -> settings.setProtectTamed(value);
+                    case "protect_named_mobs" -> settings.setProtectNamedMobs(value);
                     default -> {
                         messages.send(sender, "error.invalid-config-key", Map.of("key", option));
                         return;
@@ -885,6 +1129,28 @@ public final class FastFakePlayerCommands {
                     "name", bot.getName(),
                     "key", option,
                     "value", String.valueOf(value)
+                ));
+            });
+    }
+
+    private CommandAPICommand buildConfigThresholdCommand() {
+        return new CommandAPICommand("config")
+            .withPermission("fastfakeplayer.config")
+            .withArguments(
+                onlineBotArgument("bot"),
+                new MultiLiteralArgument("option", "tool_guard_threshold"),
+                new IntegerArgument("value", 1, 500)
+            )
+            .executes((sender, args) -> {
+                FakePlayerInstance bot = resolveManagedBot(sender, (String) args.get("bot"));
+                if (bot == null) {
+                    return;
+                }
+                int threshold = (int) args.get("value");
+                bot.getSettings().setToolGuardThreshold(threshold);
+                messages.send(sender, "info.tool-guard-threshold-updated", Map.of(
+                    "name", bot.getName(),
+                    "threshold", String.valueOf(threshold)
                 ));
             });
     }
@@ -1003,8 +1269,9 @@ public final class FastFakePlayerCommands {
                 + "<aqua>/ffp spawn <名称> [皮肤] [坐标]</aqua> / <aqua>/ffp remove <假人|all></aqua>\n"
                 + "<aqua>/ffp list [all|mine]</aqua> / <aqua>/ffp info <假人></aqua> <gray>- 查询状态</gray>\n"
                 + "<aqua>/ffp action <假人> <动作|eat|fish> <once|continuous|interval|stop> [间隔]</aqua>\n"
-                + "<aqua>/ffp goto <假人> <here|坐标|stop></aqua> / <aqua>/ffp patrol <假人> <add|start|stop|clear|list></aqua>\n"
-                + "<aqua>/ffp restock <假人> <menu|now|addhand|clear></aqua> <gray>- 附近容器自动补货</gray>\n"
+                + "<aqua>/ffp goto <假人> <here|坐标|stop></aqua> / <aqua>/ffp follow <假人> [玩家|stop]</aqua> / <aqua>/ffp patrol <假人> <...></aqua>\n"
+                + "<aqua>/ffp restock <假人> <menu|bind|unbind|list|now|addhand|clear></aqua> <gray>- 专属容器绑定与自动补货</gray>\n"
+                + "<aqua>/ffp combat <假人> <menu|none|hostile|animals|all_mobs|whitelist|blacklist></aqua> <gray>- 智能刷怪塔索敌</gray>\n"
                 + "<aqua>/ffp invsee / slot / look / move / mount / tp / tphere / skin / config</aqua>\n"
                 + "<aqua>/ffp save [假人|all]</aqua> / <aqua>/ffp load <存档名></aqua> / <aqua>/ffp reload</aqua>",
             Map.of()

@@ -1,5 +1,6 @@
 package dev.jiaren.fastfakeplayer.core.config;
 
+import dev.jiaren.fastfakeplayer.api.BotCombatMode;
 import dev.jiaren.fastfakeplayer.api.BotSettings;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -77,6 +78,11 @@ public final class PluginConfig {
     private boolean restockWalkToContainer;
     private int restockSearchRadius;
     private boolean restockRespectProtectionPlugins;
+    private boolean restockBindOnlyMode;
+    private int restockMaxBoundContainers;
+    private int restockBoundMaxDistance;
+    private int autoStoreFreeSlots;
+    private int autoStoreSearchRadius;
     private int restockCheckIntervalTicks;
     private double restockTriggerRatio;
     private int restockDefaultTargetAmount;
@@ -95,6 +101,13 @@ public final class PluginConfig {
     private int autoFishBiteTimeoutTicks;
     private int autoFishStoreFreeSlots;
     private int autoFishStoreSearchRadius;
+
+    private double combatSearchRadius;
+    private int combatScanIntervalTicks;
+
+    private double followStartDistance;
+    private double followStopDistance;
+    private int followCheckIntervalTicks;
 
     private boolean loginPluginAutoBypass;
     private boolean debug;
@@ -155,7 +168,16 @@ public final class PluginConfig {
             cfg.getBoolean("behavior.defaults.pickup-items", true),
             cfg.getBoolean("behavior.defaults.invulnerable", false),
             cfg.getBoolean("behavior.defaults.collidable", true),
-            cfg.getBoolean("behavior.defaults.skip-sleep", true)
+            cfg.getBoolean("behavior.defaults.skip-sleep", true),
+            cfg.getBoolean("behavior.defaults.tool-guard", true),
+            cfg.getInt("behavior.defaults.tool-guard-threshold", 15),
+            cfg.getBoolean("behavior.defaults.auto-tool", true),
+            cfg.getBoolean("behavior.defaults.auto-store", true),
+            BotCombatMode.fromId(cfg.getString("behavior.defaults.combat-mode", "none")).orElse(BotCombatMode.NONE),
+            cfg.getBoolean("behavior.defaults.protect-villagers", true),
+            cfg.getBoolean("behavior.defaults.protect-iron-golem", true),
+            cfg.getBoolean("behavior.defaults.protect-tamed", true),
+            cfg.getBoolean("behavior.defaults.protect-named-mobs", true)
         );
         this.restoreResidentOnStartup = cfg.getBoolean("behavior.restore-resident-on-startup", true);
         this.restoreDelayTicks = Math.max(1, cfg.getInt("behavior.restore-delay-ticks", 40));
@@ -169,6 +191,11 @@ public final class PluginConfig {
         this.restockWalkToContainer = cfg.getBoolean("restock.walk-to-container", true);
         this.restockSearchRadius = Math.max(2, Math.min(32, cfg.getInt("restock.search-radius", 12)));
         this.restockRespectProtectionPlugins = cfg.getBoolean("restock.respect-protection-plugins", true);
+        this.restockBindOnlyMode = cfg.getBoolean("restock.bind-only-mode", false);
+        this.restockMaxBoundContainers = Math.max(1, Math.min(32, cfg.getInt("restock.max-bound-containers", 8)));
+        this.restockBoundMaxDistance = Math.max(4, Math.min(96, cfg.getInt("restock.bound-max-distance", 48)));
+        this.autoStoreFreeSlots = Math.max(0, Math.min(18, cfg.getInt("restock.auto-store-free-slots", 2)));
+        this.autoStoreSearchRadius = Math.max(2, Math.min(32, cfg.getInt("restock.auto-store-search-radius", 12)));
         this.restockCheckIntervalTicks = Math.max(10, cfg.getInt("restock.check-interval-ticks", 40));
         this.restockTriggerRatio = Math.max(0.0, Math.min(0.95, cfg.getDouble("restock.trigger-ratio", 0.25)));
         this.restockDefaultTargetAmount = Math.max(1, Math.min(2304, cfg.getInt("restock.default-target-amount", 64)));
@@ -187,6 +214,13 @@ public final class PluginConfig {
         this.autoFishBiteTimeoutTicks = Math.max(200, cfg.getInt("auto-fish.bite-timeout-ticks", 1200));
         this.autoFishStoreFreeSlots = Math.max(0, Math.min(10, cfg.getInt("auto-fish.auto-store-free-slots", 1)));
         this.autoFishStoreSearchRadius = Math.max(2, Math.min(32, cfg.getInt("auto-fish.store-search-radius", 12)));
+
+        this.combatSearchRadius = Math.max(2.0, Math.min(8.0, cfg.getDouble("combat.search-radius", 4.5)));
+        this.combatScanIntervalTicks = Math.max(1, Math.min(40, cfg.getInt("combat.scan-interval-ticks", 4)));
+
+        this.followStartDistance = Math.max(2.0, Math.min(16.0, cfg.getDouble("follow.start-distance", 3.5)));
+        this.followStopDistance = Math.max(1.2, Math.min(followStartDistance - 0.5, cfg.getDouble("follow.stop-distance", 2.2)));
+        this.followCheckIntervalTicks = Math.max(4, Math.min(40, cfg.getInt("follow.check-interval-ticks", 10)));
 
         this.loginPluginAutoBypass = cfg.getBoolean("compat.login-plugin-auto-bypass", true);
         this.debug = cfg.getBoolean("compat.debug", false);
@@ -320,6 +354,26 @@ public final class PluginConfig {
         return restockRespectProtectionPlugins;
     }
 
+    public boolean isRestockBindOnlyMode() {
+        return restockBindOnlyMode;
+    }
+
+    public int getRestockMaxBoundContainers() {
+        return restockMaxBoundContainers;
+    }
+
+    public int getRestockBoundMaxDistance() {
+        return restockBoundMaxDistance;
+    }
+
+    public int getAutoStoreFreeSlots() {
+        return autoStoreFreeSlots;
+    }
+
+    public int getAutoStoreSearchRadius() {
+        return autoStoreSearchRadius;
+    }
+
     public int getRestockCheckIntervalTicks() {
         return restockCheckIntervalTicks;
     }
@@ -378,6 +432,26 @@ public final class PluginConfig {
 
     public int getAutoFishStoreSearchRadius() {
         return autoFishStoreSearchRadius;
+    }
+
+    public double getCombatSearchRadius() {
+        return combatSearchRadius;
+    }
+
+    public int getCombatScanIntervalTicks() {
+        return combatScanIntervalTicks;
+    }
+
+    public double getFollowStartDistance() {
+        return followStartDistance;
+    }
+
+    public double getFollowStopDistance() {
+        return followStopDistance;
+    }
+
+    public int getFollowCheckIntervalTicks() {
+        return followCheckIntervalTicks;
     }
 
     public boolean isLoginPluginAutoBypass() {
