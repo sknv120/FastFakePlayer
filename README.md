@@ -34,7 +34,7 @@
 ## 构建说明
 
 ### 方式一：GitHub Actions 云端自动编译（推荐）
-将本目录推送至 GitHub 仓库后，`.github/workflows/build.yml` 会自动使用 Java 21 + Gradle 8.14.2 编译全部 4 个 NMS 模块并打包为单通用 JAR：
+将本目录推送至 GitHub 仓库后，`.github/workflows/build.yml` 会自动使用 Java 21 + Gradle 9.0.0 编译全部 4 个 NMS 模块并打包为单通用 JAR：
 - 在仓库 **Actions -> Build FastFakePlayer -> Artifacts** 下载 `FastFakePlayer-Universal-JAR`。
 - 推送 `v*` 标签（如 `git tag v1.0.0 && git push --tags`）时自动发布 GitHub Release。
 
